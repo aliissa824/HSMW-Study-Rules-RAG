@@ -1,0 +1,148 @@
+"""Run every retrieval mode on the labeled questions and write a comparison report.
+
+Question file (JSON Lines), one object per line:
+  {"id": "q001",
+   "question": "Wie oft kann ich eine nicht bestandene Modulprüfung wiederholen?",
+   "relevant": [{"doc_id": "po-ba-angewandte-mathematik", "section_id": "§ 4"}],
+   "category": "paraphrase"}          # optional: keyword | paraphrase | english | multi_section ...
+"""
+
+import json
+import statistics
+import time
+from collections import defaultdict
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+
+from app.evaluation.metrics import (
+    Key,
+    bootstrap_ci,
+    dedupe,
+    hit_at_k,
+    mrr_at_k,
+    ndcg_at_k,
+    recall_at_k,
+)
+from app.retrieval.retriever import Retriever
+
+KS = (1, 3, 5, 10)
+
+
+@dataclass
+class Question:
+    id: str
+    question: str
+    relevant: set[Key]
+    category: str = "general"
+
+
+def load_questions(path: str | Path) -> list[Question]:
+    questions = []
+    with open(path, encoding="utf-8") as f:
+        for line_no, line in enumerate(f, start=1):
+            line = line.strip()
+            if not line or line.startswith("//"):
+                continue
+            row = json.loads(line)
+            relevant = {(r["doc_id"], r["section_id"]) for r in row["relevant"]}
+            if not relevant:
+                raise ValueError(f"line {line_no}: question {row.get('id')} has no relevant sections")
+            questions.append(Question(row["id"], row["question"], relevant, row.get("category", "general")))
+    return questions
+
+
+def evaluate_mode(retriever: Retriever, questions: list[Question], mode: str, depth: int = 20) -> dict:
+    per_question = []
+    latencies = []
+    for q in questions:
+        t0 = time.perf_counter()
+        hits = retriever.search(q.question, mode=mode, top_k=depth)
+        latencies.append((time.perf_counter() - t0) * 1000)
+        ranked = dedupe([(h.doc_id, h.section_id) for h in hits])
+        row = {"id": q.id, "category": q.category, "top3": [f"{d}/{s}" for d, s in ranked[:3]]}
+        for k in KS:
+            row[f"hit@{k}"] = hit_at_k(ranked, q.relevant, k)
+            row[f"recall@{k}"] = recall_at_k(ranked, q.relevant, k)
+        row["mrr@10"] = mrr_at_k(ranked, q.relevant, 10)
+        row["ndcg@10"] = ndcg_at_k(ranked, q.relevant, 10)
+        per_question.append(row)
+
+    def mean(metric: str, rows=per_question) -> float:
+        return statistics.fmean(r[metric] for r in rows) if rows else 0.0
+
+    summary = {f"recall@{k}": mean(f"recall@{k}") for k in KS}
+    summary["hit@1"] = mean("hit@1")
+    summary["mrr@10"] = mean("mrr@10")
+    summary["ndcg@10"] = mean("ndcg@10")
+    summary["mrr@10_ci95"] = bootstrap_ci([r["mrr@10"] for r in per_question])
+    summary["latency_ms_p50"] = statistics.median(latencies) if latencies else 0.0
+
+    by_cat: dict[str, list[dict]] = defaultdict(list)
+    for r in per_question:
+        by_cat[r["category"]].append(r)
+    summary["by_category"] = {
+        cat: {"n": len(rows), "recall@5": mean("recall@5", rows), "mrr@10": mean("mrr@10", rows)}
+        for cat, rows in sorted(by_cat.items())
+    }
+    return {"mode": mode, "summary": summary, "per_question": per_question}
+
+
+def to_markdown(results: list[dict], n_questions: int, config: dict) -> str:
+    lines = [
+        f"# Retrieval evaluation – {datetime.now():%Y-%m-%d %H:%M}",
+        "",
+        f"{n_questions} labeled questions. Relevance is judged per section (§). "
+        + ", ".join(f"{k}={v}" for k, v in config.items()),
+        "",
+        "| Mode | Hit@1 | Recall@3 | Recall@5 | Recall@10 | MRR@10 (95% CI) | nDCG@10 | p50 latency |",
+        "|---|---|---|---|---|---|---|---|",
+    ]
+    best = max(r["summary"]["mrr@10"] for r in results)
+    for r in results:
+        s = r["summary"]
+        lo, hi = s["mrr@10_ci95"]
+        mrr = f"{s['mrr@10']:.3f} ({lo:.2f}–{hi:.2f})"
+        if s["mrr@10"] == best:
+            mrr = f"**{mrr}**"
+        lines.append(
+            f"| {r['mode']} | {s['hit@1']:.3f} | {s['recall@3']:.3f} | {s['recall@5']:.3f} | "
+            f"{s['recall@10']:.3f} | {mrr} | {s['ndcg@10']:.3f} | {s['latency_ms_p50']:.0f} ms |"
+        )
+
+    categories = sorted({c for r in results for c in r["summary"]["by_category"]})
+    if len(categories) > 1:
+        lines += ["", "## MRR@10 by question type", ""]
+        lines.append("| Mode | " + " | ".join(categories) + " |")
+        lines.append("|---|" + "---|" * len(categories))
+        for r in results:
+            bc = r["summary"]["by_category"]
+            cells = [f"{bc[c]['mrr@10']:.3f} (n={bc[c]['n']})" if c in bc else "–" for c in categories]
+            lines.append(f"| {r['mode']} | " + " | ".join(cells) + " |")
+
+    lines += ["", "## Questions every mode missed in the top 5", ""]
+    missed = None
+    for r in results:
+        ids = {q["id"] for q in r["per_question"] if q["recall@5"] == 0}
+        missed = ids if missed is None else missed & ids
+    lines += [f"- {qid}" for qid in sorted(missed or [])] or ["- none"]
+    return "\n".join(lines) + "\n"
+
+
+def run_evaluation(
+    retriever: Retriever,
+    questions_path: str | Path,
+    modes: list[str],
+    out_dir: str | Path = "results",
+    config: dict | None = None,
+) -> Path:
+    questions = load_questions(questions_path)
+    results = [evaluate_mode(retriever, questions, m) for m in modes]
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M")
+    json_path = out_dir / f"retrieval_{stamp}.json"
+    json_path.write_text(json.dumps(results, indent=2, ensure_ascii=False), encoding="utf-8")
+    md_path = out_dir / f"retrieval_{stamp}.md"
+    md_path.write_text(to_markdown(results, len(questions), config or {}), encoding="utf-8")
+    return md_path

@@ -1,0 +1,7 @@
+// Format example. The § numbers below are PLACEHOLDERS, check them in the real PDFs. Copy to eval/questions.jsonl.
+// doc_id = file name without .pdf, lower case, non-letters replaced by "-" (run "make ingest" and GET /documents to see them)
+// section_id = exactly as printed by "python -m app.cli inspect <pdf>"
+// category: keyword (uses the words of the text) | paraphrase (own words) | english | multi_section | unanswerable
+{"id": "q001", "question": "Wie oft kann eine nicht bestandene Modulprüfung wiederholt werden?", "relevant": [{"doc_id": "spo-maschinenbau-bachelor", "section_id": "§ 20"}], "category": "keyword"}
+{"id": "q002", "question": "Ich bin zweimal durch Mathe 1 gefallen, habe ich noch eine Chance?", "relevant": [{"doc_id": "spo-maschinenbau-bachelor", "section_id": "§ 20"}], "category": "paraphrase"}
+{"id": "q003", "question": "How many semesters does the Mechanical Engineering bachelor take?", "relevant": [{"doc_id": "spo-maschinenbau-bachelor", "section_id": "§ 4"}], "category": "english"}

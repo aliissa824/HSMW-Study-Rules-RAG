@@ -1,0 +1,15 @@
+.env
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+build/
+dist/
+
+# PDFs stay local; the manifest says where to download them
+data/raw/*.pdf
+results/*.json
+!data/raw/manifest.csv
+*.zip
