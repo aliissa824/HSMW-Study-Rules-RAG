@@ -111,3 +111,63 @@ def test_pipeline_writes_db_and_index_and_is_idempotent(session_factory, pdf_fol
     assert forced.updated == ["PO_BA_Angewandte_Mathematik.pdf"]
     with session_factory() as s:
         assert s.query(Chunk).count() == store.count()  # old chunks replaced, not duplicated
+
+
+
+def test_section_numbers_drawn_as_pictures_are_restored(tmp_path: Path):
+    """Many HSMW PDFs draw "§ n" as a tiny image. Build such a PDF and check § numbers come back."""
+    import pymupdf
+
+    pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 12, 8), False)
+    pix.clear_with(0)
+    doc = pymupdf.open()
+    toc = doc.new_page()  # table of contents: picture at the left margin + title on the same line
+    for i, title in enumerate(["Geltungsbereich", "Regelstudienzeit"]):
+        y = 100 + i * 14
+        toc.insert_image(pymupdf.Rect(71, y, 83, y + 8), pixmap=pix)
+        toc.insert_text((86, y + 7), title, fontsize=10)
+    body = doc.new_page()  # body: picture centered above the title
+    body_sections = [("Geltungsbereich", "Diese Ordnung gilt."), ("Regelstudienzeit", "Sieben Semester.")]
+    for i, (title, text) in enumerate(body_sections):
+        y = 100 + i * 80
+        x = body.rect.width / 2 - 6
+        body.insert_image(pymupdf.Rect(x, y, x + 12, y + 8), pixmap=pix)
+        body.insert_text((250, y + 22), title, fontsize=10)
+        body.insert_text((71, y + 45), "(1) " + text, fontsize=10)
+    doc.save(tmp_path / "pics.pdf")
+
+    pages = parse_pdf(tmp_path / "pics.pdf")
+    full, _ = join_pages(pages)
+    sections = [(s.section_id, s.title) for s in find_sections(full)]
+    assert sections == [("§ 1", "Geltungsbereich"), ("§ 2", "Regelstudienzeit")]
+
+
+def test_ocr_mistakes_and_two_line_titles():
+    body = "(1) " + "Ein ganz normaler Satz aus der Ordnung mit genug Wörtern. " * 3 + "\n"
+    page = (
+        "§ 1 Geltungsbereich\n" + body + "§ 2 Zugang\n" + body + "§ 3 Aufbau\n" + body
+        + "§ 4 Studienablaufplan\n" + body
+        + "§S\nPrüfungsaufbau\n" + body  # OCR read "5" as "S"
+        + "§ 6 Anrechnung von Studienzeiten, Studienleistungen,\nPrüfungsleistungen und Leistungspunkten\n" + body
+        + "Studienablaufplan\nModul Semester Credits Analysis Algebra Statistik"
+    )
+    full, _ = join_pages([page])
+    sections = {s.section_id: s.title for s in find_sections(full)}
+    assert sections["§ 5"] == "Prüfungsaufbau"
+    assert sections["§ 6"] == "Anrechnung von Studienzeiten, Studienleistungen, Prüfungsleistungen und Leistungspunkten"
+    assert "Anlage Studienablaufplan" in sections
+
+
+
+def test_lowercase_title_only_for_next_number_and_english_references_rejected():
+    body = "(1) " + "A normal sentence from the regulation with enough words in it. " * 3 + "\n"
+    page = (
+        "§ 1 Scope\n" + body + "§ 2 Admission\n" + body + "§ 3 Structure\n" + body
+        + "§ 4\nstudy plan and module catalogue\n" + body  # lowercase in the original document
+        + "§ 20 (2) sentence 2 applies accordingly.\n"  # a reference, not a heading
+        + "§ 5 Examination structure\n" + body
+    )
+    full, _ = join_pages([page])
+    sections = {s.section_id: s.title for s in find_sections(full)}
+    assert sections["§ 4"] == "study plan and module catalogue"
+    assert "§ 20" not in sections and sections["§ 5"] == "Examination structure"

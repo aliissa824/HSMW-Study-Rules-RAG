@@ -19,12 +19,20 @@ import bisect
 import re
 from dataclasses import dataclass
 
-SECTION_LINE = re.compile(r"^§\s*(\d+)\s*([a-z]?)\b[ \t]*(.*)$")
+# the number may contain OCR mistakes from scanned PDFs: "§S" is really "§5"
+SECTION_LINE = re.compile(r"^§\s*([0-9SOIl]{1,3})\s*([a-z]?)\b[ \t]*(.*)$")
+OCR_DIGITS = str.maketrans({"S": "5", "O": "0", "I": "1", "l": "1"})
+TITLE_CONTINUES = (",", "-", " und", " sowie", " oder")  # a title ending like this goes on in the next line
 APPENDIX_LINE = re.compile(r"^(Anlage|Anhang)\s+(\d+[a-z]?)\b[ \t:.\-–]*(.*)$")
+# the study plan table often starts with just "Studienablaufplan" (or "Anlage Studienablaufplan"), no number
+STUDY_PLAN_LINE = re.compile(r"^(?:Anlage\s+|Appendix:?\s*)?(?:Studienablaufplan|Study plan)$", re.IGNORECASE)
 PARAGRAPH_START = re.compile(r"^\(\s*\d+[a-z]?\s*\)\s", re.MULTILINE)  # "(1) " and "( 1 ) "
 NOT_A_TITLE_START = re.compile(
-    r"^(?:Abs\.|Absatz|Satz|Nr\.|S\.|bis|und|oder|gilt|gelten|ist|sind|in|der|die|das|bleibt)(?!\w)"
+    r"^(?:Abs\.|Absatz|Satz|Nr\.|S\.|bis|und|oder|gilt|gelten|ist|sind|in|der|die|das|bleibt"
+    r"|sentence|para\.|paragraph|applies|apply|shall|of|and|or|to|the|is|are)(?!\w)",
+    re.IGNORECASE,
 )
+EMPTY_SECTION_TITLE = re.compile(r"^\((?:nicht belegt|weggefallen|aufgehoben|not used|repealed)\)$", re.IGNORECASE)
 TITLE_SEPARATORS = "|:–-. \t"  # "§ 1 | Geltungsbereich", "§ 1: Geltungsbereich"
 PART_NAMES = [  # combined PDFs restart at § 1 for each part; checked in this order
     ("Studien- und Prüfungsordnung", "SPO"),
@@ -74,16 +82,17 @@ def _clean_title(title: str) -> str:
     return title.strip().lstrip(TITLE_SEPARATORS).strip()
 
 
-def _looks_like_title(title: str) -> bool:
+def _looks_like_title(title: str, allow_lowercase: bool = False) -> bool:
     title = _clean_title(title)
+    if EMPTY_SECTION_TITLE.match(title):
+        return True  # "(nicht belegt)": a real heading of an unused §
     if not title or len(title) > 150 or len(title.split()) > 14:
         return False
-    if NOT_A_TITLE_START.match(title):
-        return False
-    if title[0].islower():
+    if title.startswith("(") or NOT_A_TITLE_START.match(title):
+        return False  # "§ 20 (2) sentence 2 applies", "§ 4 Abs. 2 gilt" are references
+    if title[0].islower() and not allow_lowercase:
         return False
     return not title.endswith((",", ";"))
-
 
 def _fits_sequence(num: int, suffix: str, prev_num: int, prev_suffix: str) -> bool:
     """§ numbers in a regulation run 1, 2, 3, 3a, 4, ... A reference to '§ 27' in the middle of § 5 does not."""
@@ -107,17 +116,29 @@ def _find_headings(full_text: str) -> list[tuple[str, str, int, int, int]]:
         stripped = line.strip()
 
         m = SECTION_LINE.match(stripped)
-        if m:
-            num, suffix, title = int(m.group(1)), m.group(2), _clean_title(m.group(3))
-            consumed_next = False
+        if m and m.group(1).translate(OCR_DIGITS).isdigit():
+            num, suffix = int(m.group(1).translate(OCR_DIGITS)), m.group(2)
+            title, used = _clean_title(m.group(3)), 0
             if not title and i + 1 < len(lines):  # "§ 12" on one line, title on the next
-                title, consumed_next = _clean_title(lines[i + 1]), True
-            if _looks_like_title(title) and _fits_sequence(num, suffix, prev_num, prev_suffix):
+                used = 1
+                title = _clean_title(lines[i + 1])
+            # titles over two lines: "Anrechnung von Studienzeiten, Studienleistungen," + "Prüfungsleistungen ..."
+            while title.endswith(TITLE_CONTINUES) and i + used + 1 < len(lines) and used < 3:
+                used += 1
+                joiner = "" if title.endswith("-") else " "
+                title = f"{title}{joiner}{lines[i + used].strip()}"
+            # a lowercase title ("study plan and module catalogue") is only trusted for exactly the next number
+            is_next = num == prev_num + 1 and not suffix
+            if _looks_like_title(title, allow_lowercase=is_next) and _fits_sequence(num, suffix, prev_num, prev_suffix):
                 if num == 1 and not suffix and headings:
                     part += 1
-                body_start = pos + (len(lines[i + 1]) + 1 if consumed_next else 0)
+                body_start = pos + sum(len(lines[i + k]) + 1 for k in range(1, used + 1))
                 headings.append((f"§ {num}{suffix}", title, line_start, body_start, part))
                 prev_num, prev_suffix = num, suffix
+            continue
+
+        if STUDY_PLAN_LINE.match(stripped):
+            headings.append(("Anlage Studienablaufplan", "Studienablaufplan", line_start, pos, part))
             continue
 
         m = APPENDIX_LINE.match(stripped)
