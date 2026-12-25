@@ -59,7 +59,7 @@ class OpenSearchStore:
     def _search(self, body: dict) -> list[dict]:
         body["_source"] = {"excludes": ["embedding"]}
         res = self.client.search(index=self.index, body=body)
-        return [{**hit["_source"], "score": hit["_score"]} for hit in res["hits"]["hits"]]
+        return [{**hit["_source"], "score": hit["_score"] or 0.0} for hit in res["hits"]["hits"]]
 
     def bm25(
         self,
@@ -87,6 +87,16 @@ class OpenSearchStore:
             knn["filter"] = {"bool": {"filter": filters}}  # lucene engine filters during the HNSW search
         body = {"size": size, "query": {"knn": {"embedding": knn}}}
         return self._search(body)
+
+    def section_chunks(self, section_id: str) -> list[dict]:
+        """The same § from every document, in reading order."""
+        body = {"size": 500, "query": {"term": {"section_id": section_id}}, "sort": ["doc_id", "chunk_index"]}
+        return self._search(body)
+
+    def programs(self) -> list[str]:
+        body = {"size": 0, "aggs": {"programs": {"terms": {"field": "program", "size": 200}}}}
+        res = self.client.search(index=self.index, body=body)
+        return sorted(b["key"] for b in res["aggregations"]["programs"]["buckets"])
 
     def count(self) -> int:
         if not self.client.indices.exists(index=self.index):

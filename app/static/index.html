@@ -24,6 +24,8 @@
   .src b { color:var(--accent); }
   details summary { cursor:pointer; color:var(--muted); font-size:13px; }
   details p { white-space:pre-wrap; font-size:13px; color:var(--muted); margin:6px 0 0; }
+  .choices { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; }
+  .choices button { background:#fff; color:var(--accent); border:1px solid var(--accent); }
   .note { color:var(--muted); font-size:12px; margin-top:28px; }
 </style>
 </head>
@@ -34,6 +36,7 @@
 
   <form id="f">
     <textarea id="q" placeholder="z. B. Wie oft darf ich eine nicht bestandene Prüfung wiederholen?" required></textarea>
+    <select id="program" title="Studiengang"><option value="">Studiengang wählen (optional)</option></select>
     <select id="mode" title="Retrieval mode">
       <option value="hybrid" selected>hybrid (BM25 + dense)</option>
       <option value="hybrid_ngram">hybrid + n-grams</option>
@@ -49,22 +52,51 @@
 </main>
 <script>
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-document.getElementById("f").addEventListener("submit", async (e) => {
+const $ = id => document.getElementById(id);
+
+// fill the program list and remember the last choice in this browser
+const saved = () => { try { return localStorage.getItem("program") || ""; } catch { return ""; } };
+const addProgram = p => { if (![...$("program").options].some(o => o.value === p)) $("program").add(new Option(p, p)); };
+fetch("/programs").then(r => r.json()).then(list => {
+  list.forEach(addProgram);
+  if (list.includes(saved())) $("program").value = saved();
+}).catch(() => {});  // without the list the buttons still work
+$("program").addEventListener("change", () => { try { localStorage.setItem("program", $("program").value); } catch {} });
+
+const buttons = list => `<div class="choices">${list.map(p => `<button type="button" data-program="${esc(p)}">${esc(p)}</button>`).join("")}</div>`;
+
+// a click on a program button = choose it and ask the same question again
+$("out").addEventListener("click", e => {
+  const p = e.target.dataset?.program;
+  if (!p) return;
+  addProgram(p);  // the list may still be loading
+  $("program").value = p;
+  $("program").dispatchEvent(new Event("change"));
+  $("f").requestSubmit();
+});
+
+$("f").addEventListener("submit", async (e) => {
   e.preventDefault();
-  const btn = document.getElementById("go"), out = document.getElementById("out");
+  const btn = $("go"), out = $("out");
   btn.disabled = true; out.innerHTML = '<div class="card">Suche …</div>';
   try {
     const r = await fetch("/ask", {method:"POST", headers:{"Content-Type":"application/json"},
-      body: JSON.stringify({question: document.getElementById("q").value, mode: document.getElementById("mode").value})});
+      body: JSON.stringify({question: $("q").value, mode: $("mode").value, program: $("program").value || null})});
     const d = await r.json();
     if (!r.ok) throw new Error(d.detail || r.statusText);
-    const cites = d.citations.map(c => `<div class="src"><b>[${c.number}]</b> ${esc(c.doc_title)} · ${esc(c.section)} · S. ${esc(c.pages)}
-        ${c.source_url ? ` · <a href="${esc(c.source_url)}" target="_blank" rel="noopener">PDF</a>` : ""}</div>`).join("");
-    const srcs = d.sources.map((s, i) => `<details><summary>[${i+1}] ${esc(s.section)} · S. ${esc(s.pages)} · ${esc(JSON.stringify(s.ranks))}</summary><p>${esc(s.text)}</p></details>`).join("");
-    out.innerHTML = `<div class="card"><div class="answer">${esc(d.answer)}</div>
-      <div class="meta">${esc(d.mode)} · ${d.latency_ms} ms (Suche ${d.timings.retrieval_ms ?? "–"} ms)</div></div>
-      ${cites ? `<div class="card"><b>Quellen</b>${cites}</div>` : ""}
-      <div class="card"><b>Gefundene Abschnitte</b>${srcs}</div>`;
+    if (d.needs_program) {
+      out.innerHTML = `<div class="card"><div class="answer">${esc(d.answer)}</div>${buttons(d.options)}</div>`;
+    } else {
+      const cites = d.citations.map(c => `<div class="src"><b>[${c.number}]</b> ${esc(c.doc_title)} · ${esc(c.section)} · S. ${esc(c.pages)}
+          ${c.source_url ? ` · <a href="${esc(c.source_url)}" target="_blank" rel="noopener">PDF</a>` : ""}</div>`).join("");
+      const srcs = d.sources.map((s, i) => `<details><summary>[${i+1}] ${esc(s.section)} · S. ${esc(s.pages)} · ${esc(JSON.stringify(s.ranks))}</summary><p>${esc(s.text)}</p></details>`).join("");
+      out.innerHTML = `<div class="card"><div class="answer">${esc(d.answer)}</div>
+        ${d.applies_to.length ? `<div class="meta">Gilt für: ${d.applies_to.map(esc).join(" · ")}</div>` : ""}
+        ${d.options.length ? `<div class="meta">Dein Studiengang ist nicht dabei?</div>${buttons(d.options)}` : ""}
+        <div class="meta">${esc(d.mode)} · ${d.latency_ms} ms (Suche ${d.timings.retrieval_ms ?? "–"} ms)</div></div>
+        ${cites ? `<div class="card"><b>Quellen</b>${cites}</div>` : ""}
+        <div class="card"><b>Gefundene Abschnitte</b>${srcs}</div>`;
+    }
   } catch (err) { out.innerHTML = `<div class="card">Fehler: ${esc(err.message)}</div>`; }
   btn.disabled = false;
 });

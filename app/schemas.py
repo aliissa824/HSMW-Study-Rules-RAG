@@ -54,6 +54,9 @@ class AskResponse(BaseModel):
     mode: str
     latency_ms: float
     timings: dict[str, float]
+    needs_program: bool = False
+    options: list[str] = []
+    applies_to: list[str] = []
 
 
 class DocumentOut(BaseModel):

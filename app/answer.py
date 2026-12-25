@@ -5,6 +5,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Protocol
 
+from app.clarify import ASK_PROGRAM, decide, programs_in_question
 from app.retrieval.retriever import Hit, Retriever
 
 NO_ANSWER_DE = "Dazu finde ich in den vorliegenden Dokumenten keine Angabe."
@@ -13,7 +14,7 @@ SYSTEM_PROMPT = f"""Du bist ein Assistent für Studien- und Prüfungsordnungen d
 
 Regeln:
 1. Antworte NUR mit Informationen aus den nummerierten Quellen unten. Nutze kein Vorwissen.
-2. Belege jede Aussage mit der Quellennummer in eckigen Klammern, z. B. [1] oder [2][3].
+2. Belege jede Aussage mit der Quellennummer in eckigen Klammern, z. B. [1] oder [2][3]. In den Klammern steht nur die Nummer, der Paragraph gehört in den Satz.
 3. Nenne bei wichtigen Regeln den Paragraphen (z. B. "nach § 12 Abs. 2").
 4. Wenn die Quellen die Frage nicht beantworten, antworte genau: "{NO_ANSWER_DE}"
 5. Unterschiedliche Studiengänge können unterschiedliche Regeln haben. Wenn die Quellen zu
@@ -21,7 +22,14 @@ Regeln:
 6. Antworte in der Sprache der Frage (Deutsch oder Englisch), kurz und klar.
 7. Dies ist keine Rechtsberatung; bei Einzelfällen auf das Prüfungsamt verweisen."""
 
-CITATION = re.compile(r"\[(\d+)\]")
+CITATION = re.compile(r"\[(\d+(?:\s*,\s*\d+)*)(?:[\s,;:][^\]\d][^\]]*)?\]")  # [1], [1, 2] and [1, § 22 Abs. 1]
+
+TOPIC_PROMPT = """Du bekommst eine Frage und Auszüge aus Prüfungsordnungen verschiedener Studiengänge.
+Steht in den Auszügen eine Antwort auf die Frage, mindestens für einen Studiengang?
+Antworte nur mit JA oder NEIN. Wenn du unsicher bist, antworte JA."""
+
+SHARED_NOTE = """Hinweis: Diese Regel gilt für mehrere Studiengänge (Bachelor, Master, Diplom). Schreibe deshalb
+"Abschlussprüfung" statt "Bachelorprüfung" und "Abschlussarbeit" statt "Bachelorarbeit"."""
 
 
 class Chat(Protocol):
@@ -36,10 +44,11 @@ def format_context(hits: list[Hit]) -> str:
     return "\n\n".join(blocks)
 
 
-def build_messages(question: str, hits: list[Hit]) -> list[dict]:
+def build_messages(question: str, hits: list[Hit], shared: bool = False) -> list[dict]:
+    note = f"\n\n{SHARED_NOTE}" if shared else ""
     return [
         {"role": "system", "content": SYSTEM_PROMPT},
-        {"role": "user", "content": f"Quellen:\n\n{format_context(hits)}\n\nFrage: {question}"},
+        {"role": "user", "content": f"Quellen:\n\n{format_context(hits)}{note}\n\nFrage: {question}"},
     ]
 
 
@@ -47,9 +56,9 @@ def used_citations(answer: str, n_sources: int) -> list[int]:
     """Numbers like [2] that appear in the answer and point to a real source, in order of first use."""
     seen: list[int] = []
     for m in CITATION.finditer(answer):
-        n = int(m.group(1))
-        if 1 <= n <= n_sources and n not in seen:
-            seen.append(n)
+        for n in map(int, m.group(1).split(",")):
+            if 1 <= n <= n_sources and n not in seen:
+                seen.append(n)
     return seen
 
 
@@ -74,6 +83,9 @@ class AnswerResult:
     completion_tokens: int | None = None
     answered: bool = True
     timings: dict[str, float] = field(default_factory=dict)
+    needs_program: bool = False  # True: this is a question back to the student, not an answer
+    options: list[str] = field(default_factory=list)  # programs to show as buttons
+    applies_to: list[str] = field(default_factory=list)  # programs this answer is valid for
 
 
 class AnswerService:
@@ -83,13 +95,34 @@ class AnswerService:
 
     def ask(self, question: str, mode: str = "hybrid", top_k: int = 5, program: str | None = None) -> AnswerResult:
         t0 = time.perf_counter()
-        hits = self.retriever.search(question, mode=mode, top_k=top_k, program=program)
+        programs = self.retriever.store.programs()
+        options: list[str] = []
+        if program is None:
+            mentioned = programs_in_question(question, programs)
+            if len(mentioned) == 1:  # "... im Master Maschinenbau" already answers our question
+                program = mentioned[0]
+            elif mentioned:  # "Medieninformatik" could be Bachelor or Master
+                return self._ask_back(mentioned, [], mode, t0)
+
+        if program is None and len(programs) > 1:
+            hits = self.retriever.search(question, mode=mode, top_k=max(top_k, 20))
+            if hits:
+                d = decide(question, hits, self.retriever.store, self.retriever.embedder, programs)
+                if d.ask and not self._on_topic(question, hits):
+                    ms = (time.perf_counter() - t0) * 1000
+                    return AnswerResult(NO_ANSWER_DE, [], hits[:top_k], mode, ms, answered=False)
+                if d.ask:
+                    return self._ask_back(d.options, hits[:top_k], mode, t0)
+                hits, options, applies_to = d.hits, d.options, d.applies_to
+        else:
+            hits = self.retriever.search(question, mode=mode, top_k=top_k, program=program)
+            applies_to = [program] if program else []
         t1 = time.perf_counter()
 
         if not hits:
             return AnswerResult(NO_ANSWER_DE, [], [], mode, (t1 - t0) * 1000, answered=False)
 
-        result = self.chat.complete(build_messages(question, hits))
+        result = self.chat.complete(build_messages(question, hits, shared=len(applies_to) > 1))
         t2 = time.perf_counter()
 
         citations = []
@@ -110,4 +143,26 @@ class AnswerService:
             completion_tokens=result.completion_tokens,
             answered=NO_ANSWER_DE not in result.text,
             timings={"retrieval_ms": (t1 - t0) * 1000, "generation_ms": (t2 - t1) * 1000},
+            options=options,
+            applies_to=applies_to,
+        )
+
+    def _on_topic(self, question: str, hits: list[Hit]) -> bool:
+        """Small LLM check, so we never ask "Which program?" for something no regulation answers."""
+        sections: dict[str, Hit] = {}
+        for h in hits:  # one example per §, otherwise 8 copies of the same § fill the list
+            sections.setdefault(h.section_id, h)
+        context = format_context(list(sections.values())[:5])
+        messages = [
+            {"role": "system", "content": TOPIC_PROMPT},
+            {"role": "user", "content": f"{context}\n\nFrage: {question}"},
+        ]
+        return not self.chat.complete(messages).text.strip().upper().startswith("NEIN")
+        
+    @staticmethod
+    def _ask_back(options: list[str], hits: list[Hit], mode: str, t0: float) -> AnswerResult:
+        ms = (time.perf_counter() - t0) * 1000
+        return AnswerResult(
+            ASK_PROGRAM, [], hits, mode, ms, answered=False, timings={"retrieval_ms": ms},
+            needs_program=True, options=options,
         )

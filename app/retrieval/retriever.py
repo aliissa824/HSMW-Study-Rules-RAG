@@ -40,7 +40,7 @@ class Hit:
     ranks: dict[str, int] = field(default_factory=dict)  # rank in each sub-retriever, for debugging
 
 
-def _to_hit(d: dict) -> Hit:
+def to_hit(d: dict) -> Hit:
     return Hit(
         chunk_id=d["chunk_id"],
         doc_id=d["doc_id"],
@@ -85,7 +85,7 @@ class Retriever:
 
         if not is_hybrid:
             (results,) = lists.values()
-            hits = [_to_hit(d) for d in results[:top_k]]
+            hits = [to_hit(d) for d in results[:top_k]]
             for rank, h in enumerate(hits, start=1):
                 h.ranks[next(iter(lists))] = rank
             return hits
@@ -100,7 +100,7 @@ class Retriever:
         fused = reciprocal_rank_fusion([[d["chunk_id"] for d in r] for r in lists.values()], k=self.rrf_k)
         hits = []
         for chunk_id, score in fused[:top_k]:
-            h = _to_hit(by_id[chunk_id])
+            h = to_hit(by_id[chunk_id])
             h.score = score
             h.ranks = rank_info[chunk_id]
             hits.append(h)

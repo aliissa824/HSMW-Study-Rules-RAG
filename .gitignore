@@ -13,3 +13,4 @@ data/raw/*.pdf
 results/*.json
 !data/raw/manifest.csv
 *.zip
+data/later/

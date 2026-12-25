@@ -44,6 +44,13 @@ class FakeStore:
     def count(self):
         return len(self.docs)
 
+    def section_chunks(self, section_id):
+        found = [d for d in self.docs.values() if d["section_id"] == section_id]
+        return sorted(found, key=lambda d: (d["doc_id"], d["chunk_index"]))
+
+    def programs(self):
+        return sorted({d["program"] for d in self.docs.values() if d.get("program")})
+
     def _visible(self, program, doc_ids):
         for d in self.docs.values():
             if program and d.get("program") != program:

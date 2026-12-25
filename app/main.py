@@ -100,6 +100,10 @@ def create_app(services: Services | None = None) -> FastAPI:
         opensearch_ok = bool(ping()) if ping else True
         return {"status": "ok" if opensearch_ok else "degraded", "opensearch": opensearch_ok}
 
+    @app.get("/programs", response_model=list[str])
+    def programs(request: Request):
+        return svc(request).store.programs()
+
     @app.get("/documents", response_model=list[DocumentOut])
     def documents(request: Request):
         with svc(request).session_factory() as session:
@@ -154,6 +158,9 @@ def create_app(services: Services | None = None) -> FastAPI:
             mode=result.mode,
             latency_ms=round(result.latency_ms, 1),
             timings={k: round(v, 1) for k, v in result.timings.items()},
+            needs_program=result.needs_program,
+            options=result.options,
+            applies_to=result.applies_to,
         )
 
     return app
