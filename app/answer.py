@@ -5,10 +5,11 @@ import time
 from dataclasses import dataclass, field
 from typing import Protocol
 
-from app.clarify import ASK_PROGRAM, ASK_START, OLD_RULES, decide, programs_in_question, start_rule
+from app.clarify import ASK_PROGRAM, ASK_START, OLD_RULES, decide, programs_in_question, question_language, start_rule
 from app.retrieval.retriever import Hit, Retriever
 
 NO_ANSWER_DE = "Dazu finde ich in den vorliegenden Dokumenten keine Angabe."
+NO_ANSWER_EN = "I cannot find this in the available documents."
 
 SYSTEM_PROMPT = f"""Du bist ein Assistent für Studien- und Prüfungsordnungen der Hochschule Mittweida.
 
@@ -20,8 +21,15 @@ Regeln:
 4. Wenn die Quellen die Frage nicht beantworten, antworte genau: "{NO_ANSWER_DE}"
 5. Unterschiedliche Studiengänge können unterschiedliche Regeln haben. Wenn die Quellen zu
    verschiedenen Studiengängen gehören und sich widersprechen, sage das.
-6. Antworte in der Sprache der Frage (Deutsch oder Englisch), kurz und klar.
-7. Dies ist keine Rechtsberatung; bei Einzelfällen auf das Prüfungsamt verweisen."""
+6. Antworte kurz und klar.
+7. Dies ist keine Rechtsberatung; bei Einzelfällen auf das Prüfungsamt verweisen.
+8. Ändere nie, wie streng eine Regel ist: Aus "kann" darf nicht "wird" oder "muss" werden.
+9. Gilt etwas nur unter einer Bedingung oder nur für eine Gruppe, sage das ausdrücklich, auch was nicht geht."""
+
+LANGUAGE_NOTE = {
+    "de": "Antworte auf Deutsch.",
+    "en": f'Answer in English. If the sources do not answer the question, reply exactly: "{NO_ANSWER_EN}"',
+}
 
 CITATION = re.compile(r"\[(\d+(?:\s*,\s*\d+)*)(?:[\s,;:][^\]\d][^\]]*)?\]")  # [1], [1, 2] and [1, § 22 Abs. 1]
 
@@ -47,9 +55,10 @@ def format_context(hits: list[Hit]) -> str:
 
 def build_messages(question: str, hits: list[Hit], shared: bool = False) -> list[dict]:
     note = f"\n\n{SHARED_NOTE}" if shared else ""
+    language = LANGUAGE_NOTE[question_language(question)]
     return [
         {"role": "system", "content": SYSTEM_PROMPT},
-        {"role": "user", "content": f"Quellen:\n\n{format_context(hits)}{note}\n\nFrage: {question}"},
+        {"role": "user", "content": f"Quellen:\n\n{format_context(hits)}{note}\n\nFrage: {question}\n\n{language}"},
     ]
 
 
@@ -105,7 +114,7 @@ class AnswerService:
     def ask(
         self,
         question: str,
-        mode: str = "hybrid",
+        mode: str = "hybrid_10",
         top_k: int = 5,
         program: str | None = None,
         started_before: bool | None = None,  # None = we do not know yet
@@ -126,7 +135,7 @@ class AnswerService:
             if hits:
                 d = decide(question, hits, self.retriever.store, self.retriever.embedder, programs)
                 if d.ask and not self._on_topic(question, hits):
-                    return self._reply(NO_ANSWER_DE, hits[:top_k], mode, t0)
+                    return self._reply(f"{NO_ANSWER_DE}\n{NO_ANSWER_EN}", hits[:top_k], mode, t0)
                 if d.ask:
                     return self._ask_back(d.options, hits[:top_k], mode, t0)
                 hits, options, applies_to = d.hits, d.options, d.applies_to
@@ -138,7 +147,7 @@ class AnswerService:
                 cutoff = f"{rule[0]:%d.%m.%Y}"
                 if started_before is not False:  # unknown or before: the current rules may be wrong for them
                     if not self._on_topic(question, hits):
-                        return self._reply(NO_ANSWER_DE, hits, mode, t0)
+                        return self._reply(f"{NO_ANSWER_DE}\n{NO_ANSWER_EN}", hits, mode, t0)
                     return self._start_date_reply(rule[1], cutoff, started_before, applies_to, mode, t0)
         t1 = time.perf_counter()
 
@@ -156,7 +165,7 @@ class AnswerService:
             latency_ms=(t2 - t0) * 1000,
             prompt_tokens=result.prompt_tokens,
             completion_tokens=result.completion_tokens,
-            answered=NO_ANSWER_DE not in result.text,
+            answered=not any(no in result.text for no in (NO_ANSWER_DE, NO_ANSWER_EN)),
             timings={"retrieval_ms": (t1 - t0) * 1000, "generation_ms": (t2 - t1) * 1000},
             options=options,
             applies_to=applies_to,

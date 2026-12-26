@@ -2,7 +2,7 @@ from pydantic import BaseModel, Field
 
 from app.retrieval.retriever import MODES
 
-ModeField = Field("hybrid", description=f"one of: {', '.join(MODES)}")
+ModeField = Field("hybrid_10", description=f"one of: {', '.join(MODES)}")
 
 
 class SearchRequest(BaseModel):

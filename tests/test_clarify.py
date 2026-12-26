@@ -1,5 +1,5 @@
 from app.answer import NO_ANSWER_DE, AnswerService, used_citations
-from app.clarify import programs_in_question, same_rule, split_paragraphs, start_rule
+from app.clarify import programs_in_question, question_language, same_rule, split_paragraphs, start_rule
 from app.retrieval.retriever import Retriever
 from tests.fakes import FakeChat, FakeEmbedder, FakeStore
 
@@ -25,6 +25,14 @@ def _service():
             }])
     chat = FakeChat()
     return AnswerService(Retriever(store, embedder), chat), chat
+
+
+
+def test_question_language_with_mixed_words():
+    assert question_language("How long is my Praktikum?") == "en"
+    assert question_language("I missed my Klausur, what do I need to hand in?") == "en"
+    assert question_language("Kann ich mein Meeting mit dem Prof absagen?") == "de"
+    assert question_language("Regelstudienzeit?") == "de"
 
 
 def test_same_rule_ignores_spelling_but_not_meaning():
@@ -66,7 +74,7 @@ def test_off_topic_question_is_declined_instead_of_asking_back():
     service, chat = _service()
     chat.reply = "NEIN"
     r = service.ask("Bearbeitungszeit der Arbeit in Wochen?", mode="bm25_de")
-    assert not r.needs_program and not r.answered and r.answer == NO_ANSWER_DE
+    assert not r.needs_program and not r.answered and NO_ANSWER_DE in r.answer
 
 
 def test_citation_with_paragraph_inside_the_brackets_counts():

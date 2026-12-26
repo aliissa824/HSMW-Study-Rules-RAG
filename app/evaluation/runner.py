@@ -187,7 +187,7 @@ def run_evaluation(
 ) -> Path:
     questions = [q for q in load_questions(questions_path) if q.relevant]
     results = [evaluate_mode(retriever, questions, m) for m in modes]
-    main_mode = "hybrid" if "hybrid" in modes else modes[0]
+    main_mode = "hybrid_10" if "hybrid_10" in modes else modes[0]
     no_program = None
     if any(q.program for q in questions):
         no_program = evaluate_mode(retriever, questions, main_mode, use_program=False)
