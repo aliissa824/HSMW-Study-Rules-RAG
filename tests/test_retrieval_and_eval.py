@@ -98,3 +98,19 @@ def test_evaluation_uses_the_program_and_skips_off_topic_questions(ingested, tmp
     report = path.read_text(encoding="utf-8")
     assert "2 labeled questions" in report
     assert "| the student's program | 0.500 |" in report and "| all programs | 1.000 |" in report
+
+
+def test_language_pairs_are_compared_and_one_of_several_sections_is_enough(ingested, tmp_path):
+    store, embedder = ingested
+    here, missing = {"doc_id": DOC, "section_id": "§ 4"}, {"doc_id": DOC, "section_id": "§ 99"}
+    rows = [
+        {"id": "f1-de", "question": "Wie oft können Modulprüfungen wiederholt werden?", "relevant": [here, missing],
+         "any_of": True},
+        {"id": "f1-en", "question": "zzz qqq xxx", "relevant": [here, missing], "any_of": True},
+    ]
+    qfile = tmp_path / "q.jsonl"
+    qfile.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows), encoding="utf-8")
+    path = run_evaluation(Retriever(store, embedder), qfile, ["bm25_de"], tmp_path / "out")
+    report = path.read_text(encoding="utf-8")
+    assert "| bm25_de | 0 | 0 | 1 | 0 |" in report  # found in German only
+    assert "| bm25_de | 0.500 | 0.500 | 0.500 |" in report  # one section is enough, so recall is not halved

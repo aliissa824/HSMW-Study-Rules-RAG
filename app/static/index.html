@@ -38,7 +38,8 @@
     <textarea id="q" placeholder="z. B. Wie oft darf ich eine nicht bestandene Prüfung wiederholen?" required></textarea>
     <select id="program" title="Studiengang"><option value="">Studiengang wählen (optional)</option></select>
     <select id="mode" title="Retrieval mode">
-      <option value="hybrid" selected>hybrid (BM25 + dense)</option>
+      <option value="hybrid_10" selected>hybrid (dense + 10% BM25)</option>
+      <option value="hybrid">hybrid (equal weight)</option>
       <option value="hybrid_ngram">hybrid + n-grams</option>
       <option value="bm25_de">BM25 (German analyzer)</option>
       <option value="bm25_std">BM25 (standard analyzer)</option>

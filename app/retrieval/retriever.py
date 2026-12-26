@@ -13,7 +13,12 @@ MODES: dict[str, tuple[str | None, bool]] = {
     "dense": (None, True),
     "hybrid": ("de", True),
     "hybrid_ngram": ("de_ngram", True),
+    "hybrid_50": ("de", True),
+    "hybrid_25": ("de", True),
+    "hybrid_10": ("de", True),
 }
+# How much BM25 counts compared to vector search. Modes not listed here: both count the same (1.0)
+BM25_WEIGHT = {"hybrid_50": 0.5, "hybrid_25": 0.25, "hybrid_10": 0.1}
 
 
 class SearchStore(Protocol):
@@ -97,7 +102,8 @@ class Retriever:
                 by_id.setdefault(d["chunk_id"], d)
                 rank_info.setdefault(d["chunk_id"], {})[name] = rank
 
-        fused = reciprocal_rank_fusion([[d["chunk_id"] for d in r] for r in lists.values()], k=self.rrf_k)
+        weights = [BM25_WEIGHT.get(mode, 1.0), 1.0]  # same order as in "lists": bm25, dense
+        fused = reciprocal_rank_fusion([[d["chunk_id"] for d in r] for r in lists.values()], self.rrf_k, weights)
         hits = []
         for chunk_id, score in fused[:top_k]:
             h = to_hit(by_id[chunk_id])

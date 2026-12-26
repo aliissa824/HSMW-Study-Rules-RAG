@@ -36,7 +36,8 @@ services:
       test: ["CMD-SHELL", "pg_isready -U rag -d rag"]
       interval: 5s
       timeout: 5s
-      retries: 10
+      retries: 30
+      start_period: 120s
 
   opensearch:
     image: opensearchproject/opensearch:2.19.0
@@ -55,8 +56,8 @@ services:
       test: ["CMD-SHELL", "curl -sf http://localhost:9200/_cluster/health || exit 1"]
       interval: 15s
       timeout: 10s
-      retries: 10
-      start_period: 40s
+      retries: 20
+      start_period: 900s
 
   # Optional UI to look inside the index: docker compose --profile debug up -d
   dashboards:

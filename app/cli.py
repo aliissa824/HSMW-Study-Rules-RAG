@@ -10,6 +10,7 @@
 
 import argparse
 import logging
+from pathlib import Path
 
 from app.config import get_settings
 from app.retrieval.retriever import MODES
@@ -45,7 +46,7 @@ def _inspect(pdf: str, show_chunks: bool) -> None:
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
-    for name in ("opensearch", "httpx"):
+    for name in ("opensearch", "httpx", "httpx2"):
         logging.getLogger(name).setLevel(logging.WARNING)
     p = argparse.ArgumentParser(prog="app.cli")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -69,6 +70,12 @@ def main() -> None:
     pe.add_argument("--modes", nargs="+", default=list(MODES), choices=sorted(MODES))
     pe.add_argument("--out", default="results")
 
+    pa = sub.add_parser("eval-answers", help="ask the bot every question and write a table for grading")
+    pa.add_argument("questions")
+
+    pg = sub.add_parser("grade-report", help="count the grades you filled in")
+    pg.add_argument("table")
+
     sub.add_parser("start-dates", help="show the start date found in each Übergangsbestimmungen")
 
     pd = sub.add_parser("draft-questions", help="let the LLM draft evaluation questions to review")
@@ -79,6 +86,14 @@ def main() -> None:
 
     if args.cmd == "inspect":
         _inspect(args.pdf, args.chunks)
+        return
+
+    if args.cmd == "grade-report":
+        from app.evaluation.answers import grade_report
+
+        report = grade_report(args.table)
+        Path(args.table).with_suffix(".md").write_text(report, encoding="utf-8")
+        print(report)
         return
 
     settings, session_factory, store, embedder = _components()
@@ -112,6 +127,16 @@ def main() -> None:
         for program in store.programs():
             rule = start_rule(store.transition_chunks(program))
             print(f"{program:<60} {f'{rule[0]:%d.%m.%Y}  {rule[1].section_id}' if rule else 'NOT FOUND'}")
+
+    elif args.cmd == "eval-answers":
+        from app.answer import AnswerService
+        from app.evaluation.answers import run_answers
+        from app.llm import AzureChat
+        from app.retrieval.retriever import Retriever
+
+        retriever = Retriever(store, embedder, settings.rrf_k, settings.candidate_multiplier)
+        path = run_answers(AnswerService(retriever, AzureChat(settings)), args.questions)
+        print(f"saved to {path}. Now fill in the column 'grade'.")
 
     elif args.cmd == "eval":
         from app.evaluation.runner import run_evaluation

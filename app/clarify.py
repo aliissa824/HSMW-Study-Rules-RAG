@@ -57,6 +57,15 @@ def language(text: str) -> str:
     words = Counter(WORD.findall(text.lower()))
     return "en" if sum(words[w] for w in ENGLISH) > sum(words[w] for w in GERMAN) else "de"
 
+ENGLISH_QUESTION = set("the of and is are how what when which who can do does i my to a for if get much many".split())
+GERMAN_QUESTION = set("der die das und ist wie was wann wer kann ich mein meine zu ein eine für wenn darf muss".split())
+
+
+def question_language(question: str) -> str:
+    """Questions are short, so they need their own word lists. German if we cannot tell."""
+    words = WORD.findall(question.lower())
+    english, german = (sum(w in known for w in words) for known in (ENGLISH_QUESTION, GERMAN_QUESTION))
+    return "en" if english > german else "de"
 
 def split_paragraphs(body: str) -> list[str]:
     """Cut "(1) ... (2) ..." into paragraphs. Only numbers that count up are real paragraph starts."""

@@ -7,6 +7,8 @@ Question file (JSON Lines), one object per line:
    "program": "Angewandte Mathematik (B.Sc.)",  # what the student would pick on the page
    "expected": "einmal, innerhalb eines Jahres", # written before looking at any answer
    "category": "paraphrase"}          # optional: keyword | paraphrase | english | multi_section ...
+"any_of": true means that finding one of the relevant sections is enough.
+Ids ending in "-en" and "-de" are the same question in two languages.
 "relevant": [] marks a question no regulation answers. The search evaluation skips those.
 """
 
@@ -40,6 +42,7 @@ class Question:
     category: str = "general"
     program: str | None = None
     expected: str = ""
+    any_of: bool = False
 
 
 def load_questions(path: str | Path) -> list[Question]:
@@ -55,12 +58,30 @@ def load_questions(path: str | Path) -> list[Question]:
                 questions.append(
                     Question(
                         row["id"], row["question"], relevant, row.get("category", "general"),
-                        row.get("program"), row.get("expected", ""),
+                        row.get("program"), row.get("expected", ""), row.get("any_of", False),
                     )
                 )
             except KeyError as e:
                 raise ValueError(f"line {line_no}: field {e} is missing") from e
     return questions
+
+
+def base_id(question_id: str) -> str:
+    """final07-de and final07-en -> final07"""
+    return question_id.removesuffix("-en").removesuffix("-de")
+
+
+def language_table(results: list[dict]) -> list[str]:
+    """Does a student get the same result in English and in German?"""
+    lines = ["", "## Same question in two languages: right § in the top 5", ""]
+    lines += ["| Mode | both | only English | only German | neither |", "|---|---|---|---|---|"]
+    for r in results:
+        found = {q["id"]: q["hit@5"] > 0 for q in r["per_question"]}
+        both = [b for b in {base_id(i) for i in found} if f"{b}-en" in found and f"{b}-de" in found]
+        pairs = [(found[f"{b}-en"], found[f"{b}-de"]) for b in both]
+        counts = [pairs.count(p) for p in ((True, True), (True, False), (False, True), (False, False))]
+        lines.append(f"| {r['mode']} | " + " | ".join(map(str, counts)) + " |")
+    return lines
 
 
 def evaluate_mode(
@@ -76,7 +97,7 @@ def evaluate_mode(
         row = {"id": q.id, "category": q.category, "top3": [f"{d}/{s}" for d, s in ranked[:3]]}
         for k in KS:
             row[f"hit@{k}"] = hit_at_k(ranked, q.relevant, k)
-            row[f"recall@{k}"] = recall_at_k(ranked, q.relevant, k)
+            row[f"recall@{k}"] = row[f"hit@{k}"] if q.any_of else recall_at_k(ranked, q.relevant, k)
         row["mrr@10"] = mrr_at_k(ranked, q.relevant, 10)
         row["ndcg@10"] = ndcg_at_k(ranked, q.relevant, 10)
         per_question.append(row)
@@ -88,7 +109,11 @@ def evaluate_mode(
     summary["hit@1"] = mean("hit@1")
     summary["mrr@10"] = mean("mrr@10")
     summary["ndcg@10"] = mean("ndcg@10")
-    summary["mrr@10_ci95"] = bootstrap_ci([r["mrr@10"] for r in per_question])
+    # the two language versions of a question are not independent, so they count as one here
+    by_question: dict[str, list[float]] = defaultdict(list)
+    for r in per_question:
+        by_question[base_id(r["id"])].append(r["mrr@10"])
+    summary["mrr@10_ci95"] = bootstrap_ci([statistics.fmean(v) for v in by_question.values()])
     summary["latency_ms_p50"] = statistics.median(latencies) if latencies else 0.0
 
     by_cat: dict[str, list[dict]] = defaultdict(list)
@@ -140,6 +165,10 @@ def to_markdown(results: list[dict], n_questions: int, config: dict, no_program:
             cells = [f"{bc[c]['mrr@10']:.3f} (n={bc[c]['n']})" if c in bc else "–" for c in categories]
             lines.append(f"| {r['mode']} | " + " | ".join(cells) + " |")
 
+    ids = {q["id"] for q in results[0]["per_question"]}
+    if any(i.endswith("-en") and f"{base_id(i)}-de" in ids for i in ids):
+        lines += language_table(results)
+
     lines += ["", "## Questions every mode missed in the top 5", ""]
     missed = None
     for r in results:
@@ -158,7 +187,7 @@ def run_evaluation(
 ) -> Path:
     questions = [q for q in load_questions(questions_path) if q.relevant]
     results = [evaluate_mode(retriever, questions, m) for m in modes]
-    main_mode = "hybrid" if "hybrid" in modes else modes[0]
+    main_mode = "hybrid_10" if "hybrid_10" in modes else modes[0]
     no_program = None
     if any(q.program for q in questions):
         no_program = evaluate_mode(retriever, questions, main_mode, use_program=False)
