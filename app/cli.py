@@ -45,7 +45,7 @@ def _inspect(pdf: str, show_chunks: bool) -> None:
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
-    for name in ("opensearch", "httpx"):
+    for name in ("opensearch", "httpx", "httpx2"):
         logging.getLogger(name).setLevel(logging.WARNING)
     p = argparse.ArgumentParser(prog="app.cli")
     sub = p.add_subparsers(dest="cmd", required=True)
