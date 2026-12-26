@@ -93,6 +93,19 @@ class OpenSearchStore:
         body = {"size": 500, "query": {"term": {"section_id": section_id}}, "sort": ["doc_id", "chunk_index"]}
         return self._search(body)
 
+    def transition_chunks(self, program: str) -> list[dict]:
+        """The "Übergangsbestimmungen" of one program: they say from which start date the rules apply."""
+        body = {
+            "size": 10,
+            "query": {
+                "bool": {
+                    "must": [{"match": {"section_title": "Übergangsbestimmungen Übergangsregelungen transitional"}}],
+                    "filter": [{"term": {"program": program}}],
+                }
+            },
+        }
+        return self._search(body)
+
     def programs(self) -> list[str]:
         body = {"size": 0, "aggs": {"programs": {"terms": {"field": "program", "size": 200}}}}
         res = self.client.search(index=self.index, body=body)

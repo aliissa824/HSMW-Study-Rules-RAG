@@ -4,6 +4,7 @@
   python -m app.cli ingest data/raw [--force] [--recreate-index]
   python -m app.cli search "Wie oft kann ich eine Prüfung wiederholen?" --mode hybrid
   python -m app.cli eval eval/questions.jsonl [--modes bm25_std bm25_de dense hybrid]
+  python -m app.cli start-dates                        # which start date was found for each program?
   python -m app.cli draft-questions eval/questions.draft.jsonl --sections 30
 """
 
@@ -44,6 +45,8 @@ def _inspect(pdf: str, show_chunks: bool) -> None:
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    for name in ("opensearch", "httpx"):
+        logging.getLogger(name).setLevel(logging.WARNING)
     p = argparse.ArgumentParser(prog="app.cli")
     sub = p.add_subparsers(dest="cmd", required=True)
 
@@ -65,6 +68,8 @@ def main() -> None:
     pe.add_argument("questions")
     pe.add_argument("--modes", nargs="+", default=list(MODES), choices=sorted(MODES))
     pe.add_argument("--out", default="results")
+
+    sub.add_parser("start-dates", help="show the start date found in each Übergangsbestimmungen")
 
     pd = sub.add_parser("draft-questions", help="let the LLM draft evaluation questions to review")
     pd.add_argument("out")
@@ -100,6 +105,13 @@ def main() -> None:
         for i, h in enumerate(retriever.search(args.query, args.mode, args.top_k), start=1):
             print(f"{i}. {h.doc_title} | {h.section_id} {h.section_title} | S. {h.page_start} | {h.ranks}")
             print("   ", h.text[:200].replace("\n", " "))
+
+    elif args.cmd == "start-dates":
+        from app.clarify import start_rule
+
+        for program in store.programs():
+            rule = start_rule(store.transition_chunks(program))
+            print(f"{program:<60} {f'{rule[0]:%d.%m.%Y}  {rule[1].section_id}' if rule else 'NOT FOUND'}")
 
     elif args.cmd == "eval":
         from app.evaluation.runner import run_evaluation

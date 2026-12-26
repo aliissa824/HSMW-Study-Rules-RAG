@@ -4,7 +4,10 @@ Question file (JSON Lines), one object per line:
   {"id": "q001",
    "question": "Wie oft kann ich eine nicht bestandene Modulprüfung wiederholen?",
    "relevant": [{"doc_id": "po-ba-angewandte-mathematik", "section_id": "§ 4"}],
+   "program": "Angewandte Mathematik (B.Sc.)",  # what the student would pick on the page
+   "expected": "einmal, innerhalb eines Jahres", # written before looking at any answer
    "category": "paraphrase"}          # optional: keyword | paraphrase | english | multi_section ...
+"relevant": [] marks a question no regulation answers. The search evaluation skips those.
 """
 
 import json
@@ -35,6 +38,8 @@ class Question:
     question: str
     relevant: set[Key]
     category: str = "general"
+    program: str | None = None
+    expected: str = ""
 
 
 def load_questions(path: str | Path) -> list[Question]:
@@ -45,19 +50,27 @@ def load_questions(path: str | Path) -> list[Question]:
             if not line or line.startswith("//"):
                 continue
             row = json.loads(line)
-            relevant = {(r["doc_id"], r["section_id"]) for r in row["relevant"]}
-            if not relevant:
-                raise ValueError(f"line {line_no}: question {row.get('id')} has no relevant sections")
-            questions.append(Question(row["id"], row["question"], relevant, row.get("category", "general")))
+            try:
+                relevant = {(r["doc_id"], r["section_id"]) for r in row["relevant"]}
+                questions.append(
+                    Question(
+                        row["id"], row["question"], relevant, row.get("category", "general"),
+                        row.get("program"), row.get("expected", ""),
+                    )
+                )
+            except KeyError as e:
+                raise ValueError(f"line {line_no}: field {e} is missing") from e
     return questions
 
 
-def evaluate_mode(retriever: Retriever, questions: list[Question], mode: str, depth: int = 20) -> dict:
+def evaluate_mode(
+    retriever: Retriever, questions: list[Question], mode: str, depth: int = 20, use_program: bool = True
+) -> dict:
     per_question = []
     latencies = []
     for q in questions:
         t0 = time.perf_counter()
-        hits = retriever.search(q.question, mode=mode, top_k=depth)
+        hits = retriever.search(q.question, mode=mode, top_k=depth, program=q.program if use_program else None)
         latencies.append((time.perf_counter() - t0) * 1000)
         ranked = dedupe([(h.doc_id, h.section_id) for h in hits])
         row = {"id": q.id, "category": q.category, "top3": [f"{d}/{s}" for d, s in ranked[:3]]}
@@ -88,7 +101,7 @@ def evaluate_mode(retriever: Retriever, questions: list[Question], mode: str, de
     return {"mode": mode, "summary": summary, "per_question": per_question}
 
 
-def to_markdown(results: list[dict], n_questions: int, config: dict) -> str:
+def to_markdown(results: list[dict], n_questions: int, config: dict, no_program: dict | None = None) -> str:
     lines = [
         f"# Retrieval evaluation – {datetime.now():%Y-%m-%d %H:%M}",
         "",
@@ -109,6 +122,13 @@ def to_markdown(results: list[dict], n_questions: int, config: dict) -> str:
             f"| {r['mode']} | {s['hit@1']:.3f} | {s['recall@3']:.3f} | {s['recall@5']:.3f} | "
             f"{s['recall@10']:.3f} | {mrr} | {s['ndcg@10']:.3f} | {s['latency_ms_p50']:.0f} ms |"
         )
+
+    if no_program:
+        known = next(r for r in results if r["mode"] == no_program["mode"])["summary"]
+        lines += ["", f"## Does it help to know the program? ({no_program['mode']})", ""]
+        lines += ["| Search in | Hit@1 | Recall@5 | MRR@10 |", "|---|---|---|---|"]
+        for label, s in (("the student's program", known), ("all programs", no_program["summary"])):
+            lines.append(f"| {label} | {s['hit@1']:.3f} | {s['recall@5']:.3f} | {s['mrr@10']:.3f} |")
 
     categories = sorted({c for r in results for c in r["summary"]["by_category"]})
     if len(categories) > 1:
@@ -136,13 +156,19 @@ def run_evaluation(
     out_dir: str | Path = "results",
     config: dict | None = None,
 ) -> Path:
-    questions = load_questions(questions_path)
+    questions = [q for q in load_questions(questions_path) if q.relevant]
     results = [evaluate_mode(retriever, questions, m) for m in modes]
+    main_mode = "hybrid" if "hybrid" in modes else modes[0]
+    no_program = None
+    if any(q.program for q in questions):
+        no_program = evaluate_mode(retriever, questions, main_mode, use_program=False)
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M")
-    json_path = out_dir / f"retrieval_{stamp}.json"
-    json_path.write_text(json.dumps(results, indent=2, ensure_ascii=False), encoding="utf-8")
+    (out_dir / f"retrieval_{stamp}.json").write_text(
+        json.dumps({"with_program": results, "without_program": no_program}, indent=2, ensure_ascii=False),
+        encoding="utf-8",
+    )
     md_path = out_dir / f"retrieval_{stamp}.md"
-    md_path.write_text(to_markdown(results, len(questions), config or {}), encoding="utf-8")
+    md_path.write_text(to_markdown(results, len(questions), config or {}, no_program), encoding="utf-8")
     return md_path

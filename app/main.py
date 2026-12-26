@@ -131,7 +131,7 @@ def create_app(services: Services | None = None) -> FastAPI:
     def ask(req: AskRequest, request: Request):
         check_mode(req.mode)
         s = svc(request)
-        result = s.answers.ask(req.question, req.mode, req.top_k, req.program)
+        result = s.answers.ask(req.question, req.mode, req.top_k, req.program, req.started_before)
 
         try:  # logging must never break an answer
             with s.session_factory() as session:
@@ -161,6 +161,8 @@ def create_app(services: Services | None = None) -> FastAPI:
             needs_program=result.needs_program,
             options=result.options,
             applies_to=result.applies_to,
+            needs_start=result.needs_start,
+            start_cutoff=result.start_cutoff,
         )
 
     return app
