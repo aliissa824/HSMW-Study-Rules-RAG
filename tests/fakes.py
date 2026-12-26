@@ -48,6 +48,13 @@ class FakeStore:
         found = [d for d in self.docs.values() if d["section_id"] == section_id]
         return sorted(found, key=lambda d: (d["doc_id"], d["chunk_index"]))
 
+    def transition_chunks(self, program):
+        words = ("übergangs", "transitional")
+        return [
+            d for d in self.docs.values()
+            if d.get("program") == program and any(w in d["section_title"].lower() for w in words)
+        ]
+
     def programs(self):
         return sorted({d["program"] for d in self.docs.values() if d.get("program")})
 

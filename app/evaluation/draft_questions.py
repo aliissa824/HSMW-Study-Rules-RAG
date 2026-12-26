@@ -11,7 +11,7 @@ from pathlib import Path
 
 from sqlalchemy import select
 
-from app.db import Chunk
+from app.db import Chunk, Document
 
 PROMPT = """Hier ist ein Abschnitt aus einer Prüfungsordnung der Hochschule Mittweida.
 
@@ -26,6 +26,7 @@ Gib nur JSON zurück: {{"paraphrase": "...", "english": "..."}}"""
 def draft_questions(session_factory, chat, out_path: str | Path, n_sections: int = 30, seed: int = 7) -> Path:
     with session_factory() as session:
         chunks = session.scalars(select(Chunk).where(Chunk.word_count >= 40)).all()
+        programs = {d.id: d.program for d in session.scalars(select(Document))}
 
     # one chunk per section, then a random sample of sections
     by_section: dict[tuple[str, str], Chunk] = {}
@@ -54,6 +55,8 @@ def draft_questions(session_factory, chat, out_path: str | Path, n_sections: int
                         "question": drafted[category],
                         "relevant": [{"doc_id": doc_id, "section_id": section_id}],
                         "category": category,
+                        "program": programs.get(doc_id),
+                        "expected": "",  # fill this in yourself while you check the question
                     }
                     f.write(json.dumps(row, ensure_ascii=False) + "\n")
     return out_path

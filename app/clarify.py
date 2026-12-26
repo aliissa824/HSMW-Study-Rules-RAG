@@ -16,6 +16,7 @@ cheap, a wrong rule is not.
 import re
 from collections import Counter
 from dataclasses import dataclass, field, replace
+from datetime import date
 from difflib import SequenceMatcher
 
 from app.retrieval.retriever import Hit, to_hit
@@ -23,6 +24,17 @@ from app.retrieval.retriever import Hit, to_hit
 ASK_PROGRAM = (
     "Diese Regel ist nicht in allen Studiengängen gleich. In welchem Studiengang bist du?\n"
     "This rule is not the same in every program. Which program are you in?"
+)
+
+ASK_START = (
+    "Hast du dein Studium vor dem {date} begonnen? Dann gelten für dich andere Regeln.\n"
+    "Did you start your studies before {date}? Then different rules apply to you."
+)
+OLD_RULES = (
+    "Du hast dein Studium vor dem {date} begonnen. Für dich gelten andere Regeln oder eine ältere Ordnung, "
+    "die ich nicht habe. Deshalb gebe ich dir hier keine Antwort. Details stehen in {section} [1], "
+    "bei Fragen hilft das Prüfungsamt.\n"
+    "You started before {date}, so other or older regulations apply. I do not have them. See {section} [1]."
 )
 
 PARAGRAPH_NUMBER = re.compile(r"(?<!\d\s)(?<!\d)\(\s*(\d+)[a-z]?\s*\)\s")  # "(2) ", but not "§ 20 (2) "
@@ -147,3 +159,33 @@ def decide(question: str, hits: list[Hit], store, embedder, programs: list[str])
         if text:
             reduced.append(replace(to_hit(chunk), text=text, ranks=ranks.get(chunk["chunk_id"], {})))
     return Decision(ask=False, options=other_language, applies_to=[reference, *compare], hits=reduced)
+
+
+# --- start date: older students often have to follow an older regulation ---------------------------
+
+_MONTHS = ["januar", "februar", "märz", "april", "mai", "juni", "juli", "august", "september", "oktober",
+           "november", "dezember"]
+_MONTHS_EN = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october",
+              "november", "december"]
+MONTH = {name: i % 12 + 1 for i, name in enumerate(_MONTHS + _MONTHS_EN)}
+# "vor dem 01 .09 .2025", "nach dem 1. September 2018", "before 1 September 2020"
+START_DATE = re.compile(
+    r"\b(?:(?:vor|nach|ab|seit)\s+dem|before|after|from|since)\s+(\d{1,2})\s*\.?\s*(\d{1,2}|[a-zä]+)\s*\.?\s*(\d{4})",
+    re.IGNORECASE,
+)
+
+
+def start_rule(chunks: list[dict]) -> tuple[date, Hit] | None:
+    """The newest start date named in "Übergangsbestimmungen", and the text that says so."""
+    found = []
+    for chunk in chunks:
+        for day, month, year in START_DATE.findall(_body(chunk)):
+            number = int(month) if month.isdigit() else MONTH.get(month.lower(), 0)
+            try:
+                found.append((date(int(year), number, int(day)), chunk))
+            except ValueError:  # not a real date
+                continue
+    if not found:
+        return None
+    day, chunk = max(found, key=lambda x: x[0])
+    return day, to_hit(chunk)

@@ -5,7 +5,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Protocol
 
-from app.clarify import ASK_PROGRAM, decide, programs_in_question
+from app.clarify import ASK_PROGRAM, ASK_START, OLD_RULES, decide, programs_in_question, start_rule
 from app.retrieval.retriever import Hit, Retriever
 
 NO_ANSWER_DE = "Dazu finde ich in den vorliegenden Dokumenten keine Angabe."
@@ -14,7 +14,8 @@ SYSTEM_PROMPT = f"""Du bist ein Assistent für Studien- und Prüfungsordnungen d
 
 Regeln:
 1. Antworte NUR mit Informationen aus den nummerierten Quellen unten. Nutze kein Vorwissen.
-2. Belege jede Aussage mit der Quellennummer in eckigen Klammern, z. B. [1] oder [2][3]. In den Klammern steht nur die Nummer, der Paragraph gehört in den Satz.
+2. Belege jede Aussage mit der Quellennummer in eckigen Klammern, z. B. [1] oder [2][3].
+   In den Klammern steht nur die Nummer, der Paragraph gehört in den Satz.
 3. Nenne bei wichtigen Regeln den Paragraphen (z. B. "nach § 12 Abs. 2").
 4. Wenn die Quellen die Frage nicht beantworten, antworte genau: "{NO_ANSWER_DE}"
 5. Unterschiedliche Studiengänge können unterschiedliche Regeln haben. Wenn die Quellen zu
@@ -72,6 +73,12 @@ class Citation:
     chunk_id: str
 
 
+def to_citation(number: int, h: Hit) -> Citation:
+    pages = str(h.page_start) if h.page_start == h.page_end else f"{h.page_start}-{h.page_end}"
+    section = f"{h.section_id} {h.section_title}".strip()
+    return Citation(number, h.doc_title, section, pages, h.source_url, h.chunk_id)
+
+
 @dataclass
 class AnswerResult:
     answer: str
@@ -86,6 +93,8 @@ class AnswerResult:
     needs_program: bool = False  # True: this is a question back to the student, not an answer
     options: list[str] = field(default_factory=list)  # programs to show as buttons
     applies_to: list[str] = field(default_factory=list)  # programs this answer is valid for
+    needs_start: bool = False  # True: we ask whether the student started before start_cutoff
+    start_cutoff: str | None = None  # e.g. "01.09.2025"
 
 
 class AnswerService:
@@ -93,10 +102,18 @@ class AnswerService:
         self.retriever = retriever
         self.chat = chat
 
-    def ask(self, question: str, mode: str = "hybrid", top_k: int = 5, program: str | None = None) -> AnswerResult:
+    def ask(
+        self,
+        question: str,
+        mode: str = "hybrid",
+        top_k: int = 5,
+        program: str | None = None,
+        started_before: bool | None = None,  # None = we do not know yet
+    ) -> AnswerResult:
         t0 = time.perf_counter()
         programs = self.retriever.store.programs()
         options: list[str] = []
+        cutoff: str | None = None
         if program is None:
             mentioned = programs_in_question(question, programs)
             if len(mentioned) == 1:  # "... im Master Maschinenbau" already answers our question
@@ -109,14 +126,20 @@ class AnswerService:
             if hits:
                 d = decide(question, hits, self.retriever.store, self.retriever.embedder, programs)
                 if d.ask and not self._on_topic(question, hits):
-                    ms = (time.perf_counter() - t0) * 1000
-                    return AnswerResult(NO_ANSWER_DE, [], hits[:top_k], mode, ms, answered=False)
+                    return self._reply(NO_ANSWER_DE, hits[:top_k], mode, t0)
                 if d.ask:
                     return self._ask_back(d.options, hits[:top_k], mode, t0)
                 hits, options, applies_to = d.hits, d.options, d.applies_to
         else:
             hits = self.retriever.search(question, mode=mode, top_k=top_k, program=program)
             applies_to = [program] if program else []
+            rule = start_rule(self.retriever.store.transition_chunks(program)) if program and hits else None
+            if rule:
+                cutoff = f"{rule[0]:%d.%m.%Y}"
+                if started_before is not False:  # unknown or before: the current rules may be wrong for them
+                    if not self._on_topic(question, hits):
+                        return self._reply(NO_ANSWER_DE, hits, mode, t0)
+                    return self._start_date_reply(rule[1], cutoff, started_before, applies_to, mode, t0)
         t1 = time.perf_counter()
 
         if not hits:
@@ -125,17 +148,9 @@ class AnswerService:
         result = self.chat.complete(build_messages(question, hits, shared=len(applies_to) > 1))
         t2 = time.perf_counter()
 
-        citations = []
-        for n in used_citations(result.text, len(hits)):
-            h = hits[n - 1]
-            pages = str(h.page_start) if h.page_start == h.page_end else f"{h.page_start}-{h.page_end}"
-            citations.append(
-                Citation(n, h.doc_title, f"{h.section_id} {h.section_title}".strip(), pages, h.source_url, h.chunk_id)
-            )
-
         return AnswerResult(
             answer=result.text,
-            citations=citations,
+            citations=[to_citation(n, hits[n - 1]) for n in used_citations(result.text, len(hits))],
             hits=hits,
             mode=mode,
             latency_ms=(t2 - t0) * 1000,
@@ -145,6 +160,7 @@ class AnswerService:
             timings={"retrieval_ms": (t1 - t0) * 1000, "generation_ms": (t2 - t1) * 1000},
             options=options,
             applies_to=applies_to,
+            start_cutoff=cutoff,
         )
 
     def _on_topic(self, question: str, hits: list[Hit]) -> bool:
@@ -160,9 +176,20 @@ class AnswerService:
         return not self.chat.complete(messages).text.strip().upper().startswith("NEIN")
         
     @staticmethod
-    def _ask_back(options: list[str], hits: list[Hit], mode: str, t0: float) -> AnswerResult:
+    def _reply(text: str, hits: list[Hit], mode: str, t0: float, **extra) -> AnswerResult:
+        """A fixed text instead of an LLM answer: a question back, or "I cannot answer this"."""
         ms = (time.perf_counter() - t0) * 1000
-        return AnswerResult(
-            ASK_PROGRAM, [], hits, mode, ms, answered=False, timings={"retrieval_ms": ms},
-            needs_program=True, options=options,
+        return AnswerResult(text, [], hits, mode, ms, answered=False, timings={"retrieval_ms": ms}, **extra)
+
+    def _ask_back(self, options: list[str], hits: list[Hit], mode: str, t0: float) -> AnswerResult:
+        return self._reply(ASK_PROGRAM, hits, mode, t0, needs_program=True, options=options)
+
+    def _start_date_reply(self, source: Hit, cutoff: str, before: bool | None, applies_to, mode, t0) -> AnswerResult:
+        text = OLD_RULES if before else ASK_START
+        result = self._reply(
+            text.format(date=cutoff, section=source.section_id), [source], mode, t0,
+            needs_start=not before, start_cutoff=cutoff, applies_to=applies_to,
         )
+        if before:
+            result.citations = [to_citation(1, source)]
+        return result

@@ -81,3 +81,20 @@ def test_evaluation_report(ingested, tmp_path):
     assert "| bm25_de |" in report and "| hybrid |" in report
     assert "MRR@10 by question type" in report
     assert md.with_suffix(".json").exists()
+
+
+def test_evaluation_uses_the_program_and_skips_off_topic_questions(ingested, tmp_path):
+    store, embedder = ingested
+    rows = [
+        {"id": "q1", "question": "Wie oft können Modulprüfungen wiederholt werden?", "category": "keyword",
+         "program": "Angewandte Mathematik (B.Sc.)", "relevant": [{"doc_id": DOC, "section_id": "§ 4"}]},
+        {"id": "q2", "question": "Wie oft können Modulprüfungen wiederholt werden?", "category": "keyword",
+         "program": "Ein anderer Studiengang", "relevant": [{"doc_id": DOC, "section_id": "§ 4"}]},
+        {"id": "q3", "question": "Wann öffnet die Mensa?", "relevant": [], "category": "off_topic"},
+    ]
+    qfile = tmp_path / "q.jsonl"
+    qfile.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows), encoding="utf-8")
+    path = run_evaluation(Retriever(store, embedder), qfile, ["bm25_de"], tmp_path / "out")
+    report = path.read_text(encoding="utf-8")
+    assert "2 labeled questions" in report
+    assert "| the student's program | 0.500 |" in report and "| all programs | 1.000 |" in report

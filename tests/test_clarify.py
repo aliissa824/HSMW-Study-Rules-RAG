@@ -1,5 +1,5 @@
 from app.answer import NO_ANSWER_DE, AnswerService, used_citations
-from app.clarify import programs_in_question, same_rule, split_paragraphs
+from app.clarify import programs_in_question, same_rule, split_paragraphs, start_rule
 from app.retrieval.retriever import Retriever
 from tests.fakes import FakeChat, FakeEmbedder, FakeStore
 
@@ -78,3 +78,37 @@ def test_chosen_program_only_uses_that_program():
     r = service.ask("Bearbeitungszeit der Arbeit in Wochen?", mode="bm25_de", program=BW)
     assert not r.needs_program and {h.doc_id for h in r.hits} == {"be"}
     assert "12 Wochen" in r.hits[0].text
+
+
+def _chunk(text, title="Übergangsbestimmungen", program=BW):
+    return {
+        "chunk_id": f"{program}:9", "doc_id": "x", "doc_title": program, "program": program, "section_id": "§ 35",
+        "section_title": title, "chunk_index": 9, "page_start": 24, "page_end": 24,
+        "text": f"{program} – § 35 {title}\n{text}", "embedding": [0.0] * 26,
+    }
+
+
+def test_start_date_is_read_from_real_spellings():
+    def day(text):
+        rule = start_rule([_chunk(text)])
+        return rule and rule[0].isoformat()
+
+    assert day("die ihr Studium vor dem 01 .09 .2025 aufgenommen haben, Ordnung vom 23. September 2026") == "2025-09-01"
+    assert day("am oder nach dem 1. September 2018 und vor dem 1. September 2025 aufgenommen") == "2025-09-01"
+    assert day("on or after 1 March 2017. (2) For students who began before 1 September 2020") == "2020-09-01"
+    assert day("Diese Ordnung wird veröffentlicht.") is None
+
+
+def test_start_date_question_then_answer_or_honest_no():
+    service, _ = _service()
+    service.retriever.store.index_chunks([_chunk("Wer vor dem 01.09.2025 begonnen hat, nutzt die alte Ordnung.")])
+    question = "Bearbeitungszeit der Arbeit in Wochen?"
+
+    asked = service.ask(question, mode="bm25_de", program=BW)
+    assert asked.needs_start and asked.start_cutoff == "01.09.2025" and not asked.answered
+
+    new = service.ask(question, mode="bm25_de", program=BW, started_before=False)
+    assert new.answered and not new.needs_start
+
+    old = service.ask(question, mode="bm25_de", program=BW, started_before=True)
+    assert not old.answered and old.citations[0].section.startswith("§ 35")

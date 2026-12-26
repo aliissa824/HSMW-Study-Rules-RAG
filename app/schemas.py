@@ -35,6 +35,7 @@ class AskRequest(BaseModel):
     mode: str = ModeField
     top_k: int = Field(5, ge=1, le=20)
     program: str | None = None
+    started_before: bool | None = None  # did the student start before start_cutoff? None = unknown
 
 
 class CitationOut(BaseModel):
@@ -57,6 +58,8 @@ class AskResponse(BaseModel):
     needs_program: bool = False
     options: list[str] = []
     applies_to: list[str] = []
+    needs_start: bool = False
+    start_cutoff: str | None = None
 
 
 class DocumentOut(BaseModel):

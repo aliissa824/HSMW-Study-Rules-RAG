@@ -63,6 +63,11 @@ fetch("/programs").then(r => r.json()).then(list => {
 }).catch(() => {});  // without the list the buttons still work
 $("program").addEventListener("change", () => { try { localStorage.setItem("program", $("program").value); } catch {} });
 
+// "before" / "after" the start date, remembered per program
+const getStart = p => { try { return localStorage.getItem("start:" + p); } catch { return null; } };
+const setStart = (p, v) => { try { v ? localStorage.setItem("start:" + p, v) : localStorage.removeItem("start:" + p); } catch {} };
+const startButton = (d, v, text) => `<button type="button" data-program="${esc(d.applies_to[0])}" data-start="${v}">${text}</button>`;
+
 const buttons = list => `<div class="choices">${list.map(p => `<button type="button" data-program="${esc(p)}">${esc(p)}</button>`).join("")}</div>`;
 
 // a click on a program button = choose it and ask the same question again
@@ -72,6 +77,7 @@ $("out").addEventListener("click", e => {
   addProgram(p);  // the list may still be loading
   $("program").value = p;
   $("program").dispatchEvent(new Event("change"));
+  if ("start" in e.target.dataset) setStart(p, e.target.dataset.start);  // "" = ask me again
   $("f").requestSubmit();
 });
 
@@ -81,17 +87,24 @@ $("f").addEventListener("submit", async (e) => {
   btn.disabled = true; out.innerHTML = '<div class="card">Suche …</div>';
   try {
     const r = await fetch("/ask", {method:"POST", headers:{"Content-Type":"application/json"},
-      body: JSON.stringify({question: $("q").value, mode: $("mode").value, program: $("program").value || null})});
+      body: JSON.stringify({question: $("q").value, mode: $("mode").value, program: $("program").value || null,
+        started_before: {before: true, after: false}[getStart($("program").value)] ?? null})});
     const d = await r.json();
     if (!r.ok) throw new Error(d.detail || r.statusText);
     if (d.needs_program) {
       out.innerHTML = `<div class="card"><div class="answer">${esc(d.answer)}</div>${buttons(d.options)}</div>`;
+    } else if (d.needs_start) {
+      out.innerHTML = `<div class="card"><div class="answer">${esc(d.answer)}</div><div class="choices">
+        ${startButton(d, "before", `Ja, vor dem ${esc(d.start_cutoff)}`)}${startButton(d, "after", `Nein, ab dem ${esc(d.start_cutoff)}`)}</div></div>`;
     } else {
       const cites = d.citations.map(c => `<div class="src"><b>[${c.number}]</b> ${esc(c.doc_title)} · ${esc(c.section)} · S. ${esc(c.pages)}
           ${c.source_url ? ` · <a href="${esc(c.source_url)}" target="_blank" rel="noopener">PDF</a>` : ""}</div>`).join("");
       const srcs = d.sources.map((s, i) => `<details><summary>[${i+1}] ${esc(s.section)} · S. ${esc(s.pages)} · ${esc(JSON.stringify(s.ranks))}</summary><p>${esc(s.text)}</p></details>`).join("");
       out.innerHTML = `<div class="card"><div class="answer">${esc(d.answer)}</div>
-        ${d.applies_to.length ? `<div class="meta">Gilt für: ${d.applies_to.map(esc).join(" · ")}</div>` : ""}
+        ${d.answered && d.applies_to.length ? `<div class="meta">Gilt für: ${d.applies_to.map(esc).join(" · ")}
+          ${d.start_cutoff ? ` · Studienbeginn ab ${esc(d.start_cutoff)}` : ""}
+          ${d.applies_to.length > 1 ? "<br>Aktuelle Fassung. Schon länger dabei? Dann wähle oben deinen Studiengang." : ""}</div>` : ""}
+        ${d.start_cutoff ? `<div class="choices">${startButton(d, "", "Studienbeginn ändern")}</div>` : ""}
         ${d.options.length ? `<div class="meta">Dein Studiengang ist nicht dabei?</div>${buttons(d.options)}` : ""}
         <div class="meta">${esc(d.mode)} · ${d.latency_ms} ms (Suche ${d.timings.retrieval_ms ?? "–"} ms)</div></div>
         ${cites ? `<div class="card"><b>Quellen</b>${cites}</div>` : ""}
