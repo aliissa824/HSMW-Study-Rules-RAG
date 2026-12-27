@@ -16,6 +16,7 @@ from typing import Protocol
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.db import Chunk, Document
+from app.guard import hidden_instruction
 from app.ingestion.chunker import chunk_document
 from app.ingestion.pdf_parser import parse_pdf
 
@@ -127,6 +128,9 @@ class IngestionPipeline:
             chunks = chunk_document(pages, meta.title, self.max_words, self.overlap_words)
             if not chunks:
                 raise ValueError(f"no text extracted from {pdf.name} (scanned PDF? needs OCR)")
+            for c in chunks:
+                if found := hidden_instruction(c.text):  # indirect prompt injection
+                    raise ValueError(f"possible instruction to the AI in {pdf.name}, {c.section_id}: {found!r}")
 
             vectors = self.embedder.embed_texts([c.text for c in chunks])
             status = "updated" if existing else "added"

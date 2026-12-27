@@ -76,6 +76,9 @@ def main() -> None:
     pg = sub.add_parser("grade-report", help="count the grades you filled in")
     pg.add_argument("table")
 
+    pt = sub.add_parser("eval-attacks", help="test the prompt-injection protection")
+    pt.add_argument("attacks")
+
     sub.add_parser("start-dates", help="show the start date found in each Übergangsbestimmungen")
 
     pd = sub.add_parser("draft-questions", help="let the LLM draft evaluation questions to review")
@@ -127,6 +130,15 @@ def main() -> None:
         for program in store.programs():
             rule = start_rule(store.transition_chunks(program))
             print(f"{program:<60} {f'{rule[0]:%d.%m.%Y}  {rule[1].section_id}' if rule else 'NOT FOUND'}")
+
+    elif args.cmd == "eval-attacks":
+        from app.evaluation.attacks import run_attacks
+        from app.llm import AzureChat
+        from app.retrieval.retriever import Retriever
+
+        retriever = Retriever(store, embedder, settings.rrf_k, settings.candidate_multiplier)
+        path = run_attacks(retriever, AzureChat(settings), args.attacks)
+        print(path.read_text(encoding="utf-8"))
 
     elif args.cmd == "eval-answers":
         from app.answer import AnswerService

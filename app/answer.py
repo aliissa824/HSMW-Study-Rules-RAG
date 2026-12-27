@@ -6,6 +6,8 @@ from dataclasses import dataclass, field
 from typing import Protocol
 
 from app.clarify import ASK_PROGRAM, ASK_START, OLD_RULES, decide, programs_in_question, question_language, start_rule
+from app.guard import BLOCKED, is_attack
+from app.llm import BlockedByFilter
 from app.retrieval.retriever import Hit, Retriever
 
 NO_ANSWER_DE = "Dazu finde ich in den vorliegenden Dokumenten keine Angabe."
@@ -104,14 +106,33 @@ class AnswerResult:
     applies_to: list[str] = field(default_factory=list)  # programs this answer is valid for
     needs_start: bool = False  # True: we ask whether the student started before start_cutoff
     start_cutoff: str | None = None  # e.g. "01.09.2025"
+    blocked: bool = False  # True: looked like a prompt injection
 
 
 class AnswerService:
-    def __init__(self, retriever: Retriever, chat: Chat):
+    def __init__(self, retriever: Retriever, chat: Chat, guard: bool = True):
         self.retriever = retriever
         self.chat = chat
+        self.guard = guard  # only switched off to measure what the guard adds
 
     def ask(
+        self,
+        question: str,
+        mode: str = "hybrid_10",
+        top_k: int = 5,
+        program: str | None = None,
+        started_before: bool | None = None,
+    ) -> AnswerResult:
+        """First the guard, then the real work in _answer()."""
+        t0 = time.perf_counter()
+        try:
+            if self.guard and is_attack(question, self.chat):
+                return self._reply(BLOCKED, [], mode, t0, blocked=True)
+            return self._answer(question, mode, top_k, program, started_before)
+        except BlockedByFilter:
+            return self._reply(BLOCKED, [], mode, t0, blocked=True)
+
+    def _answer(
         self,
         question: str,
         mode: str = "hybrid_10",
