@@ -4,11 +4,15 @@ import logging
 import time
 from dataclasses import dataclass
 
-from openai import APIError, AzureOpenAI, RateLimitError
+from openai import APIError, AzureOpenAI, BadRequestError, RateLimitError
 
 from app.config import Settings
 
 logger = logging.getLogger(__name__)
+
+
+class BlockedByFilter(Exception):
+    """The content filter of Azure refused the message (it also looks for prompt injection)."""
 
 
 def _client(settings: Settings) -> AzureOpenAI:
@@ -72,6 +76,10 @@ class AzureChat:
                 temperature=self.temperature,
                 max_tokens=self.max_tokens,
             )
+        except BadRequestError as e:
+            if e.code == "content_filter":
+                raise BlockedByFilter from e
+            raise
         except APIError as e:
             logger.error("chat completion failed: %s", e)
             raise
