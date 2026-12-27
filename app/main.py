@@ -137,10 +137,10 @@ def create_app(services: Services | None = None) -> FastAPI:
             with s.session_factory() as session:
                 session.add(
                     QueryLog(
-                        question=req.question,
+                        question=req.question if s.settings.log_questions else "(not stored)",
                         mode=req.mode,
                         retrieved_chunk_ids=[h.chunk_id for h in result.hits],
-                        answer=result.answer,
+                        answer=result.answer if s.settings.log_questions else None,
                         latency_ms=result.latency_ms,
                         prompt_tokens=result.prompt_tokens,
                         completion_tokens=result.completion_tokens,

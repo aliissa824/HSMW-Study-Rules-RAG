@@ -28,10 +28,12 @@ class Settings(BaseSettings):
     chunk_overlap_words: int = 50
 
     # Retrieval
-    default_mode: str = "hybrid"
     top_k: int = 5
     candidate_multiplier: int = 4  # each retriever fetches top_k * this before fusion
     rrf_k: int = 60
+
+    # Privacy: the text of questions and answers is only stored if you switch this on
+    log_questions: bool = False
 
     # Generation
     temperature: float = 0.0

@@ -64,3 +64,5 @@ def test_api_end_to_end(ingested, session_factory):
 
     with session_factory() as s:
         assert s.query(QueryLog).count() == 1
+        log = s.query(QueryLog).one()
+        assert log.question == "(not stored)" and log.answer is None  # privacy by default

@@ -5,34 +5,44 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>HSMW Study Rules Assistant</title>
 <style>
-  :root { --ink:#1d2433; --muted:#5b6475; --line:#e3e6ec; --accent:#0a5ad4; --bg:#f6f7f9; }
+  :root { --uni:#00519e; --uni-dark:#003a72; --uni-light:#e8f1fa; --ink:#1d2433; --muted:#5b6475; --line:#d5dfea; }
   * { box-sizing:border-box; }
-  body { margin:0; font:15px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; color:var(--ink); background:var(--bg); }
-  main { max-width:820px; margin:0 auto; padding:32px 20px 60px; }
-  h1 { font-size:22px; margin:0 0 4px; }
-  .sub { color:var(--muted); margin:0 0 24px; }
+  body { margin:0; font:15px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; color:var(--ink); background:#f5f8fb; }
+  header { background:var(--uni); color:#fff; border-bottom:4px solid var(--uni-dark); }
+  header div, main { max-width:820px; margin:0 auto; padding:24px 20px; }
+  h1 { font-size:24px; margin:0 0 4px; }
+  .sub { margin:0; }
+  .tag { display:inline-block; margin-top:10px; padding:2px 10px; border:1px solid #fff; border-radius:99px; font-size:12px; }
   form { display:flex; gap:8px; flex-wrap:wrap; }
   textarea { flex:1 1 100%; min-height:70px; padding:12px; font:inherit; border:1px solid var(--line); border-radius:8px; resize:vertical; }
-  select, button { font:inherit; padding:8px 12px; border-radius:8px; border:1px solid var(--line); background:#fff; }
-  button { background:var(--accent); color:#fff; border:none; cursor:pointer; }
+  select, button { font:inherit; padding:8px 12px; border-radius:8px; border:1px solid var(--line); background:#fff; max-width:100%; }
+  button { background:var(--uni); color:#fff; border-color:var(--uni); cursor:pointer; }
+  button:hover { background:var(--uni-dark); color:#fff; }
   button:disabled { opacity:.6; cursor:wait; }
+  textarea:focus-visible, select:focus-visible, button:focus-visible { outline:3px solid #8fbce6; outline-offset:1px; }
   .card { background:#fff; border:1px solid var(--line); border-radius:10px; padding:18px 20px; margin-top:20px; }
+  .card:first-child { border-top:4px solid var(--uni); }
   .answer { white-space:pre-wrap; }
   .meta { color:var(--muted); font-size:13px; margin-top:10px; }
   .src { border-top:1px solid var(--line); padding:10px 0; font-size:14px; }
   .src:first-of-type { border-top:none; }
-  .src b { color:var(--accent); }
+  .src b { color:var(--uni); background:var(--uni-light); padding:1px 6px; border-radius:5px; }
+  a { color:var(--uni); }
   details summary { cursor:pointer; color:var(--muted); font-size:13px; }
   details p { white-space:pre-wrap; font-size:13px; color:var(--muted); margin:6px 0 0; }
   .choices { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; }
-  .choices button { background:#fff; color:var(--accent); border:1px solid var(--accent); }
+  .choices button { background:var(--uni-light); color:var(--uni-dark); }
+  .choices button:hover { background:var(--uni); color:#fff; }
   .note { color:var(--muted); font-size:12px; margin-top:28px; }
 </style>
 </head>
 <body>
-<main>
+<header><div>
   <h1>HSMW Study Rules Assistant</h1>
-  <p class="sub">Fragen zu Prüfungs- und Studienordnungen der Hochschule Mittweida. Jede Antwort nennt § und Seite.</p>
+  <p class="sub">Fragen zu Prüfungs- und Studienordnungen der Hochschule Mittweida.</p>
+  <span class="tag">Inoffizielles Studierendenprojekt</span>
+</div></header>
+<main>
 
   <form id="f">
     <textarea id="q" placeholder="z. B. Wie oft darf ich eine nicht bestandene Prüfung wiederholen?" required></textarea>
@@ -49,7 +59,7 @@
   </form>
 
   <div id="out"></div>
-  <p class="note">Keine Rechtsberatung. Verbindlich ist immer der Originaltext der Ordnung; bei Einzelfällen hilft das Prüfungsamt.</p>
+  <p class="note">Keine Rechtsberatung. Bei Einzelfällen hilft das Prüfungsamt.</p>
 </main>
 <script>
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -68,6 +78,9 @@ $("program").addEventListener("change", () => { try { localStorage.setItem("prog
 const getStart = p => { try { return localStorage.getItem("start:" + p); } catch { return null; } };
 const setStart = (p, v) => { try { v ? localStorage.setItem("start:" + p, v) : localStorage.removeItem("start:" + p); } catch {} };
 const startButton = (d, v, text) => `<button type="button" data-program="${esc(d.applies_to[0])}" data-start="${v}">${text}</button>`;
+
+// open the PDF directly on the right page
+const pdfLink = c => /\.pdf$/i.test(c.source_url) ? `${c.source_url}#page=${parseInt(c.pages)}` : c.source_url;
 
 const buttons = list => `<div class="choices">${list.map(p => `<button type="button" data-program="${esc(p)}">${esc(p)}</button>`).join("")}</div>`;
 
@@ -99,7 +112,7 @@ $("f").addEventListener("submit", async (e) => {
         ${startButton(d, "before", `Ja, vor dem ${esc(d.start_cutoff)}`)}${startButton(d, "after", `Nein, ab dem ${esc(d.start_cutoff)}`)}</div></div>`;
     } else {
       const cites = d.citations.map(c => `<div class="src"><b>[${c.number}]</b> ${esc(c.doc_title)} · ${esc(c.section)} · S. ${esc(c.pages)}
-          ${c.source_url ? ` · <a href="${esc(c.source_url)}" target="_blank" rel="noopener">PDF</a>` : ""}</div>`).join("");
+          ${c.source_url ? ` · <a href="${esc(pdfLink(c))}" target="_blank" rel="noopener">PDF</a>` : ""}</div>`).join("");
       const srcs = d.sources.map((s, i) => `<details><summary>[${i+1}] ${esc(s.section)} · S. ${esc(s.pages)} · ${esc(JSON.stringify(s.ranks))}</summary><p>${esc(s.text)}</p></details>`).join("");
       out.innerHTML = `<div class="card"><div class="answer">${esc(d.answer)}</div>
         ${d.answered && d.applies_to.length ? `<div class="meta">Gilt für: ${d.applies_to.map(esc).join(" · ")}

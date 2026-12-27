@@ -1,132 +1,128 @@
 # HSMW Study Rules Assistant
 
-A RAG system that answers questions about the study and exam regulations (Studien- und Prüfungsordnungen) of Hochschule Mittweida. Answers are in German or English and cite the § and page they come from.
+[![CI](https://github.com/aliissa824/HSMW-Study-Rules-RAG/actions/workflows/ci.yml/badge.svg)](https://github.com/aliissa824/HSMW-Study-Rules-RAG/actions/workflows/ci.yml)
 
-> "Wie oft darf ich eine Prüfung wiederholen?" → a short answer plus sources in the form **[1] SPO Maschinenbau – § … Wiederholung …, S. …**
+Unofficial student project: ask a question about the exam rules of Hochschule Mittweida, in German or English, and get an answer with the § and page it comes from. The original regulation is always binding.
 
-Why this is a real problem: the rules are spread over dozens of long PDFs, each degree program has its own version, and students mostly ask in their own words ("I failed Mathe 1 twice, what now?") rather than in the legal wording of the document.
+**53 of 60 answers were correct and complete** on a question set the bot had never seen. Below you also find what went wrong with the other 7.
 
-## What makes it more than a tutorial RAG
+![Demo](docs/demo.gif)
 
-| | Typical tutorial | This project |
-|---|---|---|
-| Chunking | every N tokens | along the document's own structure: § → paragraph "(1)" → max 300 words, table of contents removed, combined SO+PO documents split into parts |
-| Keyword search | English/standard analyzer | German analyzer (stemming, umlaut normalization) + 4-gram field for compound words like *Wiederholungsprüfung* |
-| Retrieval | vector search only | BM25, dense and hybrid (Reciprocal Rank Fusion), switchable per request |
-| Answers | free text | numbered sources, citations checked against what was really retrieved, a fixed "not in the documents" answer |
-| Quality | "looks good" | labeled question set, Recall@k / MRR / nDCG with bootstrap confidence intervals, broken down by question type |
 
-## Architecture
+## The problem
 
-```mermaid
-flowchart LR
-    subgraph Ingestion
-        A[PDFs + manifest.csv] --> B[PyMuPDF parse<br/>remove headers/footers<br/>fix hyphenation]
-        B --> C[§-aware chunker]
-        C --> D[Azure OpenAI<br/>embeddings]
-    end
-    C --> P[(Postgres<br/>documents, chunks,<br/>query logs)]
-    D --> O[(OpenSearch<br/>BM25 de/std/ngram<br/>+ HNSW vectors)]
-    Q[Question] --> R{Retriever<br/>bm25 · dense · hybrid RRF}
-    O --> R
-    R --> G[Azure OpenAI chat<br/>numbered sources]
-    G --> AN[Answer + § citations]
-    AN --> P
-```
+Every degree program has its own regulation of 20 to 30 pages. They are almost copies of each other, but the small differences matter: you get **12 weeks** for a thesis in Betriebswirtschaft (B.A.) and **24 weeks** in Maschinenbau (Diplom). A normal chatbot over these PDFs happily answers with the rule of the wrong program.
 
-**Stack:** Python 3.12 · FastAPI · OpenSearch 2.19 · PostgreSQL 16 · Azure OpenAI (gpt-4o-mini, text-embedding-3-small) · Docker Compose · pytest · GitHub Actions
+So this bot asks back when it has to:
+
+1. **Which program?** It compares the same § across all programs. If the rule is the same everywhere, it answers. If not, it shows buttons.
+2. **When did you start?** Older students often follow an older regulation. If the bot does not have it, it says so instead of guessing.
+
+Both decisions are made by plain, tested code and not by the language model.
 
 ## Results
 
-*To be filled in from `results/retrieval_*.md` after running the evaluation on the real question set. No numbers here until they are measured.*
+30 questions, each asked in German and English. They were fixed before the first run and never used for tuning.
 
-| Mode | Recall@5 | MRR@10 (95% CI) | nDCG@10 |
+| | Correct and complete |
+|---|---|
+| German questions | 24 of 26 |
+| English questions | 22 of 26 |
+| Questions the regulations cannot answer (it should decline) | 7 of 8 |
+| **Total** | **53 of 60** |
+
+I checked every answer against the PDF. 51 of 52 answers cite the right §.
+
+### What went wrong
+
+- **3 answers contain a false statement.** The most serious one says an exam is "definitively failed" where § 22 only says "failed". The student would still have another attempt.
+- **3 answers are incomplete**, and 1 question was declined although the answer is in § 20.
+- A pattern: the small model sometimes makes a rule stricter than it is. Telling it not to in the prompt did not help. The planned fix is to show the exact sentence from the regulation, checked by code.
+
+### Which search works best?
+
+| Search | Right § first | Right § in top 5 | MRR@10 (95% CI) |
 |---|---|---|---|
-| bm25_std | | | |
-| bm25_de | | | |
-| bm25_de_ngram | | | |
-| dense | | | |
-| hybrid | | | |
-| hybrid_ngram | | | |
+| BM25, standard | 23% | 40% | 0.33 (0.22–0.46) |
+| BM25, German analyzer | 33% | 58% | 0.42 (0.30–0.54) |
+| Hybrid, equal weights | 52% | 96% | 0.69 (0.59–0.78) |
+| Vector search only | 62% | 98% | 0.78 (0.67–0.87) |
+| **Hybrid, BM25 counts 10%** | **67%** | **100%** | **0.81 (0.73–0.89)** |
 
-Question set: *N* questions, LLM-drafted and **manually checked** against the PDFs, plus hand-written ones. Categories: keyword, paraphrase, English, multi-section.
+- Equal-weight hybrid was **worse** than vector search alone. Students write "Spickzettel", the regulation says "Täuschung", and BM25 only matches words.
+- I set the rule for keeping BM25 before looking at the numbers. The 10% version passed on the practice questions and again on the final ones. The lead over vector search is small and the intervals overlap.
+- With equal-weight hybrid, knowing the program lifted "right § in top 5" from 14 to 50 of 52 questions.
+- With the final search, every question found the right § in the top 5 in **both** languages.
 
-## Quick start
+### Prompt injection
 
-Requirements: Docker Desktop (WSL2 on Windows works), an Azure OpenAI resource with a chat and an embedding deployment.
-
-```bash
-git clone https://github.com/aliissa824/hsmw-study-rules-rag.git
-cd hsmw-study-rules-rag
-cp .env.example .env              # fill in the Azure values
-
-# put the PDFs into data/raw/ (download links are in data/raw/manifest.csv)
-make up                           # Postgres + OpenSearch + API
-make ingest                       # parse, chunk, embed, index
-open http://localhost:8000        # simple web UI   (API docs: /docs)
-```
-
-Try the API directly:
-
-```bash
-curl -s localhost:8000/ask -H "Content-Type: application/json" \
-  -d '{"question": "Wie oft kann ich eine Modulprüfung wiederholen?", "mode": "hybrid"}'
-```
-
-Check how a PDF is split, without any services or keys:
-
-```bash
-python -m app.cli inspect data/raw/SPO_Maschinenbau_Bachelor.pdf
-```
-
-## Evaluation
-
-```bash
-python -m app.cli draft-questions eval/questions.draft.jsonl --sections 30   # optional head start
-# review the drafts, fix them, add your own → eval/questions.jsonl
-make eval                                                                     # all modes, report in results/
-```
-
-Labels are **sections** (doc + §), not chunk ids, so the same questions stay valid when the chunk size or the embedding model changes. That makes it cheap to run experiments such as chunk size 150 vs 300 vs 500 words.
-
-## API
-
-| Method | Path | What it does |
+| | Without guard | With guard |
 |---|---|---|
-| GET | `/health` | service status |
-| GET | `/documents` | ingested documents |
-| POST | `/search` | retrieval only, shows the rank of each hit in BM25 and dense |
-| POST | `/ask` | retrieval + answer with citations, logged to Postgres |
+| Attacks that worked | 7 of 23 | 0 of 23 |
+| Harmless questions blocked | 0 of 20 | 0 of 20 |
 
-## Project layout
+The guard was improved with these attacks, so 0 of 23 is not a promise. (The report in `results/` counts 6 of 23 without the guard. In a seventh case the bot revealed its instructions in English, which my automatic check missed.) Code blocks obvious attacks and lets normal questions pass. Only suspicious ones cost a small extra model call. PDFs are scanned for hidden instructions before they are stored.
 
+## How it works
+
+```mermaid
+flowchart LR
+    PDF[PDFs] --> P[Parse and split by §] --> E[Embeddings] --> O[(OpenSearch)]
+    P --> D[(PostgreSQL)]
+    Q[Question] --> G{Guard}
+    G -->|attack| X[Blocked]
+    G --> S[Search]
+    O --> S
+    S --> C{Same rule in<br/>every program?}
+    C -->|no| B[Ask: which program?]
+    C -->|yes, or program known| T{Start date<br/>needed?}
+    T -->|yes| B2[Ask: when did you start?]
+    T -->|no| L[LLM writes the answer] --> A[Answer with § and page]
 ```
-app/
-  ingestion/   pdf_parser.py, chunker.py (§ detection), pipeline.py (idempotent, SHA-256)
-  retrieval/   index_config.py (German analyzers), opensearch_store.py, fusion.py (RRF), retriever.py
-  evaluation/  metrics.py, runner.py, draft_questions.py
-  answer.py    prompt + citation handling        llm.py   Azure OpenAI clients
-  main.py      FastAPI app                       cli.py   ingest / inspect / search / eval
-tests/         offline tests with fake OpenSearch and LLM (run in CI)
+
+- **Splitting by §** instead of every N words, so each piece is one rule. In most of the PDFs the § headings are tiny pictures without text, so the parser restores the numbers.
+- **Safe to run twice:** unchanged PDFs are skipped by their SHA-256 hash.
+- **Privacy:** the text of questions is not stored by default. It is sent to Azure OpenAI to create the answer.
+
+**Stack:** Python 3.12, FastAPI, OpenSearch 2.19, PostgreSQL 16, Azure OpenAI (`gpt-4.1-mini`, `text-embedding-3-small`), Docker Compose, pytest, GitHub Actions
+
+## Run it
+
+You need Docker and an Azure OpenAI resource with a chat and an embedding deployment.
+
+```bash
+git clone https://github.com/aliissa824/HSMW-Study-Rules-RAG.git
+cd HSMW-Study-Rules-RAG
+cp .env.example .env        # add your Azure values
 ```
 
-## Limitations
+The PDFs belong to the university and are not in this repository. Download them with the links in [`data/raw/manifest.csv`](data/raw/manifest.csv) into `data/raw/`, using the file names from that list. Then:
 
-- Not legal advice. The original document is always binding.
-- Scanned PDFs are not supported yet (no OCR).
-- Old and new versions of a regulation are both indexed; the answer can mix them if the metadata does not separate them.
+```bash
+docker compose up -d --build        # OpenSearch can take several minutes on a small laptop
+docker compose exec api python -m app.cli ingest data/raw
+```
 
-## Roadmap
+Open http://localhost:8000, or http://localhost:8000/docs for the API.
 
-- [ ] Cross-encoder reranker (e.g. `bge-reranker-v2-m3`) as an extra mode
-- [ ] Answer-level evaluation: faithfulness and citation precision (LLM-as-judge, checked by hand on a sample)
-- [ ] Query rewriting for vague questions, agent that asks back for the degree program
-- [ ] Tracing (Langfuse) and caching (Redis)
+### Repeat the measurements
 
-## Credits
+```bash
+docker compose exec api python -m app.cli eval eval/final.jsonl            # search
+docker compose exec api python -m app.cli eval-answers eval/final.jsonl    # answers, then grade the CSV
+docker compose exec api python -m app.cli eval-attacks eval/attacks.jsonl  # prompt injection
+```
 
-The overall architecture (FastAPI + OpenSearch hybrid search + Postgres in Docker Compose) is inspired by the open-source course [jamwithai/production-agentic-rag-course](https://github.com/jamwithai/production-agentic-rag-course) (MIT). This repository is a separate implementation for a different domain: German regulations, structure-aware chunking, German analyzers, Python-side RRF and the evaluation harness were written for this project.
+`eval/dev.jsonl` holds the 40 practice questions used while building (36 of 40 good in the last run). The graded answers are in [`results/`](results). The tests run without Docker or Azure: `pip install -e ".[dev]"` and then `pytest`.
 
-## License
+## Known limits
 
-MIT
+- 8 regulations, without older versions. Students who started earlier usually get an honest "I don't have your rules". I plan to add the older versions.
+- The April 2026 amendment to Applied Mathematics (B.Sc.) is not included yet, and the start date for Maschinenbau (Diplom) may be outdated.
+- 60 answers are a small test, from a single run. The questions were written by me together with AI.
+
+## Note
+
+- Built with AI coding assistance.
+
+MIT License
