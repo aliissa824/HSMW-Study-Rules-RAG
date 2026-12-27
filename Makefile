@@ -13,7 +13,7 @@ ingest:        ## parse, chunk, embed and index every PDF in data/raw
 	docker compose exec api python -m app.cli ingest data/raw
 
 eval:          ## compare all retrieval modes on the labeled question set
-	docker compose exec api python -m app.cli eval eval/questions.jsonl
+	docker compose exec api python -m app.cli eval eval/final.jsonl
 
 test:
 	pytest -q
