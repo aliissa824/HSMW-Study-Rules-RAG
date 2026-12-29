@@ -85,6 +85,8 @@ def main() -> None:
     pd.add_argument("out")
     pd.add_argument("--sections", type=int, default=30)
 
+    sub.add_parser("training-data", help="let the LLM write training questions for LoRA")
+
     args = p.parse_args()
 
     if args.cmd == "inspect":
@@ -164,6 +166,13 @@ def main() -> None:
         path = run_evaluation(retriever, args.questions, args.modes, args.out, config)
         print(path.read_text(encoding="utf-8"))
         print(f"saved to {path}")
+
+    elif args.cmd == "training-data":
+        from app.evaluation.training_data import write_training_data
+        from app.llm import AzureChat
+
+        tests = ["eval/dev.jsonl", "eval/final.jsonl"]
+        print(write_training_data(session_factory, AzureChat(settings), embedder, tests, "data/lora"))
 
     elif args.cmd == "draft-questions":
         from app.evaluation.draft_questions import draft_questions
