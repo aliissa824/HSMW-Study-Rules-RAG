@@ -54,6 +54,22 @@ I checked every answer against the PDF. 51 of 52 answers cite the right §.
 - With equal-weight hybrid, knowing the program lifted "right § in top 5" from 14 to 50 of 52 questions.
 - With the final search, every question found the right § in the top 5 in **both** languages.
 
+### Can a small open model replace Azure? (LoRA)
+
+I fine-tuned `multilingual-e5-small` with LoRA and compared it on the same 52 final questions, vector search only:
+
+| Embedding model | Right § first | Right § in top 5 | MRR@10 (95% CI) |
+|---|---|---|---|
+| Small open model | 54% | 90% | 0.67 (0.56–0.78) |
+| **Small open model + LoRA** | **69%** | 92% | **0.79 (0.68–0.89)** |
+| Azure `text-embedding-3-small` | 62% | **98%** | 0.78 (0.67–0.87) |
+
+- LoRA trained only 221,184 of 118 million numbers (0.2%) on a free Colab GPU. The adapter is under 1 MB.
+- `gpt-4.1-mini` wrote the 1,950 training questions. Another 156 were removed because they were too close to a test question.
+- The regulations are almost copies of each other, so a § from another program is never used as a wrong answer in training.
+- **I keep Azure in the app.** The language model reads the top 5, and there Azure finds 51 of 52 and LoRA 48 of 52. The difference on first place is too small to call a winner.
+- The epoch was chosen on the practice questions, the final questions ran once. Notebook and adapter are in [`lora/`](lora).
+
 ### Prompt injection
 
 | | Without guard | With guard |
